@@ -1,16 +1,26 @@
 import 'dart:io';
-import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:xml/xml.dart';
 import 'package:mapsforge_flutter_core/projection.dart';
 import 'package:mapsforge_flutter_core/model.dart';
-import 'services/map_service.dart';
 import 'package:filesystem_picker/filesystem_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'screens/settings_screen.dart';
-import 'screens/info_screen.dart';
 import 'screens/help_screen.dart';
+import 'screens/info_screen.dart';
+import 'screens/navigation_screen.dart';
+import 'screens/settings_screen.dart';
+import 'services/foreground_nav_service.dart';
+import 'services/gps_manager.dart';
+import 'services/log_service.dart';
+import 'services/map_service.dart';
+import 'services/nav_announcer.dart';
+import 'services/navigation_service.dart';
+import 'services/route_map_matcher.dart';
+import 'services/route_service.dart';
+import 'services/route_simplifier.dart';
+import 'services/settings_service.dart';
+import 'services/track_recorder.dart';
 import 'theme.dart';
 
 void main() {
@@ -25,6 +35,8 @@ class SusaninApp extends StatefulWidget {
 }
 
 class _SusaninAppState extends State<SusaninApp> {
+  final GlobalKey<ScaffoldMessengerState> _messengerKey =
+      GlobalKey<ScaffoldMessengerState>();
   AppTheme _theme = AppTheme.white;
 
   @override
@@ -38,7 +50,10 @@ class _SusaninAppState extends State<SusaninApp> {
     final themeStr = prefs.getString('app_theme');
     if (themeStr != null) {
       setState(() {
-        _theme = AppTheme.values.firstWhere((e) => e.name == themeStr, orElse: () => AppTheme.white);
+        _theme = AppTheme.values.firstWhere(
+          (e) => e.name == themeStr,
+          orElse: () => AppTheme.white,
+        );
       });
     }
   }
@@ -53,10 +68,12 @@ class _SusaninAppState extends State<SusaninApp> {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Susanin 40°',
+      scaffoldMessengerKey: _messengerKey,
       theme: getThemeData(_theme),
       home: MainScreen(
         currentTheme: _theme,
         onThemeChanged: _setTheme,
+        messengerKey: _messengerKey,
       ),
     );
   }
@@ -65,8 +82,14 @@ class _SusaninAppState extends State<SusaninApp> {
 class MainScreen extends StatefulWidget {
   final AppTheme currentTheme;
   final Function(AppTheme) onThemeChanged;
+  final GlobalKey<ScaffoldMessengerState> messengerKey;
 
-  const MainScreen({super.key, required this.currentTheme, required this.onThemeChanged});
+  const MainScreen({
+    super.key,
+    required this.currentTheme,
+    required this.onThemeChanged,
+    required this.messengerKey,
+  });
 
   @override
   State<MainScreen> createState() => _MainScreenState();
@@ -75,26 +98,117 @@ class MainScreen extends StatefulWidget {
 class _MainScreenState extends State<MainScreen> {
   static const _gpxPathKey = 'gpx_file_path';
 
+  final RouteService _routeService = RouteService();
+  SettingsService? _settingsService;
+  LogService? _logService;
+  TrackRecorder? _trackRecorder;
+  ForegroundNavService? _foregroundService;
+
+  String? _mapPath;
   String? _gpxPath;
   String? _trackName;
   int? _pointCount;
   double? _distanceKm;
   String? _error;
   bool _loading = false;
+  bool _startingNav = false;
+  bool _appendPendingTrack = false;
   String? _mapCheckInfo;
 
   @override
   void initState() {
     super.initState();
-    _initMap();
-    _loadSavedGpx();
+    _bootstrapApp();
+  }
+
+  Future<void> _bootstrapApp() async {
+    final settings = await SettingsService.create();
+    final log = await LogService.create();
+    final recorder = await TrackRecorder.create(log: log);
+    final fgService = ForegroundNavService(log: log);
+
+    _settingsService = settings;
+    _logService = log;
+    _trackRecorder = recorder;
+    _foregroundService = fgService;
+
+    await _checkTrackRecovery(recorder, settings);
+    await _initMap();
+    await _loadSavedGpx();
+  }
+
+  Future<void> _checkTrackRecovery(
+    TrackRecorder recorder,
+    SettingsService settings,
+  ) async {
+    final recovery = await recorder.checkRecoveryState(settings.isRecordingTrack);
+    if (recovery.status != TrackRecoveryStatus.promptUser || !mounted) return;
+
+    final String? choice = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Незавершённый трек'),
+        content: Text(
+          'Найден незавершённый трек (${recovery.pointCount} точек). Экспортировать в GPX / Удалить / Продолжить запись?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop('delete'),
+            child: const Text('Удалить'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop('continue'),
+            child: const Text('Продолжить запись'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop('export'),
+            child: const Text('Экспортировать в GPX'),
+          ),
+        ],
+      ),
+    );
+
+    if (choice == 'export') {
+      try {
+        final exporter = LocalFallbackExportWriter(recorder.supportDirectory);
+        final saved = await recorder.exportToGpx(
+          routeName: _trackName ?? 'recovered',
+          exporter: exporter,
+        );
+        await recorder.clear();
+        await settings.setRecordingTrack(false);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Трек экспортирован: $saved')),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Ошибка экспорта: $e')),
+          );
+        }
+      }
+    } else if (choice == 'delete') {
+      await recorder.clear();
+      await settings.setRecordingTrack(false);
+    } else if (choice == 'continue') {
+      _appendPendingTrack = true;
+      await settings.setRecordingTrack(true);
+    }
   }
 
   Future<void> _initMap() async {
     final prefs = await SharedPreferences.getInstance();
     final mapPath = prefs.getString('map_file_path');
     if (mapPath != null && await File(mapPath).exists()) {
-      await MapService.instance.open(mapPath);
+      final ok = await MapService.instance.open(mapPath);
+      if (mounted && ok) {
+        setState(() => _mapPath = mapPath);
+      }
+    } else if (mounted) {
+      setState(() => _mapPath = null);
     }
   }
 
@@ -189,10 +303,7 @@ class _MainScreenState extends State<MainScreen> {
         return;
       }
 
-      double total = 0.0;
-      double? prevLat;
-      double? prevLon;
-      final List<_GpxPoint> parsedPoints = [];
+      final List<LatLong> rawPoints = <LatLong>[];
 
       for (final pt in trkpts) {
         final latStr = pt.getAttribute('lat');
@@ -203,24 +314,37 @@ class _MainScreenState extends State<MainScreen> {
         final lon = double.tryParse(lonStr);
         if (lat == null || lon == null) continue;
 
-        parsedPoints.add(_GpxPoint(lat, lon));
-
-        if (prevLat != null && prevLon != null) {
-          total += _haversineDistance(prevLat, prevLon, lat, lon);
-        }
-        prevLat = lat;
-        prevLon = lon;
+        rawPoints.add(LatLong(lat, lon));
       }
 
+      if (rawPoints.length < 2) {
+        setState(() => _error = 'В маршруте должно быть не менее 2 точек');
+        return;
+      }
+
+      final double toleranceM =
+          _settingsService?.current.simplifyToleranceM ?? 5.0;
+      final List<LatLong> activePoints = RouteSimplifier.shouldSimplify(rawPoints)
+          ? RouteSimplifier.simplify(rawPoints, toleranceM: toleranceM)
+          : rawPoints;
+
+      if (activePoints.length != rawPoints.length) {
+        _logService?.info(
+          'Упрощено точек маршрута: ${rawPoints.length} -> ${activePoints.length}',
+        );
+      }
+
+      _routeService.load(activePoints);
+
       _mapCheckInfo = 'Анализ карты...';
-      if (MapService.instance.isLoaded && parsedPoints.isNotEmpty) {
-        await _checkRouteAgainstMap(parsedPoints);
+      if (MapService.instance.isLoaded && activePoints.isNotEmpty) {
+        await _checkRouteAgainstMap(activePoints);
       }
 
       setState(() {
         _trackName = trackName;
-        _pointCount = trkpts.length;
-        _distanceKm = total;
+        _pointCount = activePoints.length;
+        _distanceKm = _routeService.totalLengthM / 1000.0;
       });
     } catch (e) {
       if (!mounted) return;
@@ -232,14 +356,14 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
-  Future<void> _checkRouteAgainstMap(List<_GpxPoint> points) async {
+  Future<void> _checkRouteAgainstMap(List<LatLong> points) async {
     try {
       final proj = MercatorProjection.fromZoomlevel(17);
       final Set<Tile> uniqueTiles = {};
 
       for (var pt in points) {
-        final tx = proj.longitudeToTileX(pt.lon);
-        final ty = proj.latitudeToTileY(pt.lat);
+        final tx = proj.longitudeToTileX(pt.longitude);
+        final ty = proj.latitudeToTileY(pt.latitude);
         uniqueTiles.add(Tile(tx, ty, 17, 0));
       }
 
@@ -363,44 +487,106 @@ class _MainScreenState extends State<MainScreen> {
     }
     return false;
   }
-  double _haversineDistance(
-    double lat1,
-    double lon1,
-    double lat2,
-    double lon2,
-  ) {
-    const earthRadiusKm = 6371.0;
-    final dLat = _degreesToRadians(lat2 - lat1);
-    final dLon = _degreesToRadians(lon2 - lon1);
-    final rLat1 = _degreesToRadians(lat1);
-    final rLat2 = _degreesToRadians(lat2);
+  Future<void> _startNavigation() async {
+    final settings = _settingsService;
+    final recorder = _trackRecorder;
+    final fgService = _foregroundService;
+    final mapPath = _mapPath;
 
-    final a =
-        sin(dLat / 2) * sin(dLat / 2) +
-        sin(dLon / 2) * sin(dLon / 2) * cos(rLat1) * cos(rLat2);
-    final c = 2 * atan2(sqrt(a), sqrt(1 - a));
-    return earthRadiusKm * c;
-  }
+    if (settings == null ||
+        recorder == null ||
+        fgService == null ||
+        mapPath == null ||
+        !_routeService.isLoaded) {
+      return;
+    }
 
-  double _degreesToRadians(double degrees) {
-    return degrees * pi / 180.0;
+    setState(() {
+      _startingNav = true;
+      _error = null;
+    });
+
+    final perm = await fgService.ensurePermissions();
+    if (!mounted) return;
+
+    if (!perm.granted) {
+      setState(() {
+        _startingNav = false;
+        _error = perm.errorMessage ?? 'Нет разрешения на геолокацию';
+      });
+      return;
+    }
+
+    await fgService.startService();
+
+    final gpsManager = GpsManager(
+      source: AndroidLocationManagerSource(),
+      settings: settings.current,
+      log: _logService,
+    );
+    final announcer = DebugNotifier(
+      messengerKey: widget.messengerKey,
+      log: _logService,
+    );
+    final navService = NavigationService(
+      routeService: _routeService,
+      mapMatcher: const RouteMapMatcher(),
+      gpsManager: gpsManager,
+      announcer: announcer,
+      log: _logService,
+      trackRecorder: recorder,
+      settingsService: settings,
+    );
+
+    final bool append = _appendPendingTrack;
+    _appendPendingTrack = false;
+
+    await navService.start(
+      mapLocalPath: mapPath,
+      appendTrack: append,
+    );
+
+    if (!mounted) return;
+    setState(() => _startingNav = false);
+
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => NavigationScreen(
+          navigationService: navService,
+          foregroundService: fgService,
+          trackRecorder: recorder,
+          settingsService: settings,
+          debugNotifier: announcer,
+          log: _logService,
+          routeName: _trackName ?? 'route',
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final bool canStart =
+        !_loading && !_startingNav && _mapPath != null && _routeService.isLoaded;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Susanin 40°'),
         actions: [
           IconButton(
             icon: const Icon(Icons.settings),
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => SettingsScreen(
-                currentTheme: widget.currentTheme,
-                onThemeChanged: widget.onThemeChanged,
-              )),
-            ),
+            onPressed: () async {
+              await Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => SettingsScreen(
+                    currentTheme: widget.currentTheme,
+                    onThemeChanged: widget.onThemeChanged,
+                  ),
+                ),
+              );
+              await _initMap();
+            },
           ),
           IconButton(
             icon: const Icon(Icons.help_outline),
@@ -448,16 +634,30 @@ class _MainScreenState extends State<MainScreen> {
                 _mapCheckInfo!,
                 style: const TextStyle(color: Colors.blue),
               ),
+            const Spacer(),
+            if (_mapPath == null)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text(
+                  'Выберите карту (.map) в настройках для запуска навигации',
+                  style: TextStyle(color: Colors.orange),
+                ),
+              ),
+            SizedBox(
+              width: double.infinity,
+              height: 52,
+              child: ElevatedButton(
+                onPressed: canStart ? _startNavigation : null,
+                child: Text(
+                  _startingNav ? 'Запуск...' : 'Старт',
+                  style: const TextStyle(fontSize: 18),
+                ),
+              ),
+            ),
           ],
         ),
       ),
     );
   }
-}
-
-class _GpxPoint {
-  final double lat;
-  final double lon;
-  _GpxPoint(this.lat, this.lon);
 }
 

@@ -11,6 +11,7 @@
 !/android/
 !/test/
 !info
+!SAD
 
 # Игнорировать мусор внутри android/
 android/.gradle/
