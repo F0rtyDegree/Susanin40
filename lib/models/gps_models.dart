@@ -35,12 +35,16 @@ class GpsTick {
   /// Расчётный курс пользователя в градусах [0, 360) или null, если пользователь стоит / мало данных.
   final double? courseDeg;
 
+  /// Скорость движения по адаптивному окну смещения в м/с или null, если пользователь стоит.
+  final double? speedMps;
+
   const GpsTick({
     required this.tickIndex,
     required this.tickTimeUtc,
     required this.rawFix,
     required this.validFix,
     required this.courseDeg,
+    this.speedMps,
   });
 
   bool get hasValidFix => validFix != null;

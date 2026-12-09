@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:mapsforge_flutter_core/model.dart';
 import 'package:path_provider/path_provider.dart';
 import '../config/app_config.dart';
+import '../models/track_poi.dart';
 import '../utils/geo.dart';
 import 'log_service.dart';
 
@@ -32,22 +33,22 @@ abstract class TrackExportWriter {
   });
 }
 
-/// Fallback-писатель во внутренний каталог `<appSupport>/exports/` (§4.7).
-class LocalFallbackExportWriter implements TrackExportWriter {
-  final Directory _supportDir;
+/// Писатель GPX напрямую в выбранный каталог (без скрытого fallback).
+class DirectoryExportWriter implements TrackExportWriter {
+  final String directoryPath;
 
-  const LocalFallbackExportWriter(this._supportDir);
+  const DirectoryExportWriter(this.directoryPath);
 
   @override
   Future<String> writeGpx({
     required String fileName,
     required String gpxContent,
   }) async {
-    final exportsDir = Directory('${_supportDir.path}/exports');
-    if (!await exportsDir.exists()) {
-      await exportsDir.create(recursive: true);
+    final targetDir = Directory(directoryPath);
+    if (!await targetDir.exists()) {
+      await targetDir.create(recursive: true);
     }
-    final outFile = File('${exportsDir.path}/$fileName');
+    final outFile = File('${targetDir.path}/$fileName');
     await outFile.writeAsString(gpxContent, flush: true);
     return outFile.path;
   }
@@ -60,6 +61,7 @@ class TrackRecorder {
   final DateTime Function() _clock;
 
   final List<String> _buffer = <String>[];
+  final List<String> _poiBuffer = <String>[];
   DateTime? _lastTimestampUtc;
   LatLong? _lastCoord;
   int _pointCount = 0;
@@ -77,11 +79,14 @@ class TrackRecorder {
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
-    return TrackRecorder._(dir, log, clock ?? () => DateTime.now().toUtc());
+    return TrackRecorder._(dir, log, clock ?? _defaultUtcClock);
   }
+
+  static DateTime _defaultUtcClock() => DateTime.now().toUtc();
 
   Directory get supportDirectory => _supportDir;
   File get csvFile => File('${_supportDir.path}/track.csv');
+  File get poiFile => File('${_supportDir.path}/track_poi.jsonl');
   int get pointCount => _pointCount;
   double get recordedDistanceM => _recordedDistanceM;
   bool get isRecording => _isRecording;
@@ -149,10 +154,20 @@ class TrackRecorder {
       if (await file.exists()) {
         await file.delete();
       }
+      if (await poiFile.exists()) {
+        await poiFile.delete();
+      }
       _log?.info('Начата новая запись трека в ${file.path}');
     }
 
+    _poiBuffer.clear();
     _isRecording = true;
+  }
+
+  /// Добавляет отладочную путевую точку (POI) для включения в итоговый GPX.
+  void recordPoi(TrackPoi poi) {
+    if (!_isRecording) return;
+    _poiBuffer.add(poi.toJsonLine());
   }
 
   /// Записывает одну GPS-точку платформы без фильтрации (§4.7).
@@ -185,12 +200,18 @@ class TrackRecorder {
     }
   }
 
-  /// Сбрасывает накопленный буфер на диск (§4.7).
+  /// Сбрасывает накопленный буфер трека и POI на диск (§4.7).
   Future<void> flush() async {
-    if (_buffer.isEmpty) return;
-    final payload = '${_buffer.join('\n')}\n';
-    _buffer.clear();
-    await csvFile.writeAsString(payload, mode: FileMode.append, flush: true);
+    if (_buffer.isNotEmpty) {
+      final payload = '${_buffer.join('\n')}\n';
+      _buffer.clear();
+      await csvFile.writeAsString(payload, mode: FileMode.append, flush: true);
+    }
+    if (_poiBuffer.isNotEmpty) {
+      final poiPayload = '${_poiBuffer.join('\n')}\n';
+      _poiBuffer.clear();
+      await poiFile.writeAsString(poiPayload, mode: FileMode.append, flush: true);
+    }
   }
 
   /// Останавливает запись и сбрасывает буфер без удаления CSV.
@@ -225,11 +246,21 @@ class TrackRecorder {
     final fileName = '${safeBaseName}_track_$stamp.gpx';
     final trkTitle = '$safeBaseName $stamp';
 
+    final List<TrackPoi> pois = await _readStoredPois();
+
     final sb = StringBuffer();
     sb.writeln('<?xml version="1.0" encoding="UTF-8"?>');
     sb.writeln(
       '<gpx version="1.1" creator="Susanin40" xmlns="http://topografix.com">',
     );
+    for (final poi in pois) {
+      sb.writeln('  <wpt lat="${poi.lat}" lon="${poi.lon}">');
+      sb.writeln('    <time>${poi.timestampUtc.toIso8601String()}</time>');
+      sb.writeln('    <name>${_escapeXml(poi.name)}</name>');
+      sb.writeln('    <desc>${_escapeXml(poi.description)}</desc>');
+      sb.writeln('    <sym>${_escapeXml(poi.symbol)}</sym>');
+      sb.writeln('  </wpt>');
+    }
     sb.writeln('  <trk>');
     sb.writeln('    <name>${_escapeXml(trkTitle)}</name>');
     sb.writeln('    <trkseg>');
@@ -256,9 +287,24 @@ class TrackRecorder {
     return exportedLocation;
   }
 
-  /// Удаляет рабочий CSV (вызывается только после успешного экспорта или удаления пользователем, §4.7).
+  Future<List<TrackPoi>> _readStoredPois() async {
+    final file = poiFile;
+    if (!await file.exists()) return const <TrackPoi>[];
+    final lines = await _readValidCsvLines(file);
+    final List<TrackPoi> result = <TrackPoi>[];
+    for (final line in lines) {
+      final poi = TrackPoi.tryFromJsonLine(line);
+      if (poi != null) {
+        result.add(poi);
+      }
+    }
+    return result;
+  }
+
+  /// Удаляет рабочий CSV и файл POI (вызывается только после успешного экспорта или удаления, §4.7).
   Future<void> clear() async {
     _buffer.clear();
+    _poiBuffer.clear();
     _isRecording = false;
     _lastTimestampUtc = null;
     _lastCoord = null;
@@ -268,6 +314,9 @@ class TrackRecorder {
     final file = csvFile;
     if (await file.exists()) {
       await file.delete();
+    }
+    if (await poiFile.exists()) {
+      await poiFile.delete();
     }
   }
 

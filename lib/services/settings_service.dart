@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../theme.dart';
 
-/// Настройки навигации и приложения (§4.11).
+/// Настройки навигации и приложения (§4.11, §8 T21).
 class NavigationSettings {
   final String? mapFilePath;
   final String? mapSafUri;
@@ -16,6 +16,7 @@ class NavigationSettings {
   final int corridorDebounceTicks;
   final double warn1M;
   final double warn2M;
+  final bool speedScalingEnabled;
   final double groupRadiusM;
   final double finishRadiusM;
   final double corridorSideThresholdDeg;
@@ -45,6 +46,7 @@ class NavigationSettings {
     this.corridorDebounceTicks = 2,
     this.warn1M = 70.0,
     this.warn2M = 30.0,
+    this.speedScalingEnabled = true,
     this.groupRadiusM = 30.0,
     this.finishRadiusM = 30.0,
     this.corridorSideThresholdDeg = 10.0,
@@ -78,6 +80,7 @@ class NavigationSettings {
     int? corridorDebounceTicks,
     double? warn1M,
     double? warn2M,
+    bool? speedScalingEnabled,
     double? groupRadiusM,
     double? finishRadiusM,
     double? corridorSideThresholdDeg,
@@ -110,6 +113,7 @@ class NavigationSettings {
           corridorDebounceTicks ?? this.corridorDebounceTicks,
       warn1M: warn1M ?? this.warn1M,
       warn2M: warn2M ?? this.warn2M,
+      speedScalingEnabled: speedScalingEnabled ?? this.speedScalingEnabled,
       groupRadiusM: groupRadiusM ?? this.groupRadiusM,
       finishRadiusM: finishRadiusM ?? this.finishRadiusM,
       corridorSideThresholdDeg:
@@ -183,6 +187,7 @@ class SettingsService {
   static const String _keyCorridorDebounceTicks = 'corridor_debounce_ticks';
   static const String _keyWarn1M = 'warn_1_m';
   static const String _keyWarn2M = 'warn_2_m';
+  static const String _keySpeedScalingEnabled = 'speed_scaling_enabled';
   static const String _keyGroupRadiusM = 'group_radius_m';
   static const String _keyFinishRadiusM = 'finish_radius_m';
   static const String _keyCorridorSideThresholdDeg =
@@ -254,9 +259,11 @@ class SettingsService {
     await _prefs.setInt(_keyGpsIntervalSec, next.gpsIntervalSec);
     await _prefs.setDouble(_keyCorridorM, next.corridorM);
     await _prefs.setDouble(_keyCorridorEnterRatio, next.corridorEnterRatio);
+
     await _prefs.setInt(_keyCorridorDebounceTicks, next.corridorDebounceTicks);
     await _prefs.setDouble(_keyWarn1M, next.warn1M);
     await _prefs.setDouble(_keyWarn2M, next.warn2M);
+    await _prefs.setBool(_keySpeedScalingEnabled, next.speedScalingEnabled);
     await _prefs.setDouble(_keyGroupRadiusM, next.groupRadiusM);
     await _prefs.setDouble(_keyFinishRadiusM, next.finishRadiusM);
     await _prefs.setDouble(
@@ -298,6 +305,7 @@ class SettingsService {
       corridorDebounceTicks: p.getInt(_keyCorridorDebounceTicks) ?? 2,
       warn1M: p.getDouble(_keyWarn1M) ?? 70.0,
       warn2M: p.getDouble(_keyWarn2M) ?? 30.0,
+      speedScalingEnabled: p.getBool(_keySpeedScalingEnabled) ?? true,
       groupRadiusM: p.getDouble(_keyGroupRadiusM) ?? 30.0,
       finishRadiusM: p.getDouble(_keyFinishRadiusM) ?? 30.0,
       corridorSideThresholdDeg:

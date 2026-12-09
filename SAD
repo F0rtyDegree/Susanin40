@@ -405,7 +405,9 @@ compareRoad(a, b):
 | GPS и нативный мост Android | `models/gps_models.dart`, `services/gps_manager.dart`, `MainActivity.kt` | **Готово** (watchdog-тик, окно валидности W, адаптивный курс, `LocationManager` без Google Play) |
 | Ядро навигации (16 шагов) | `models/navigation_state.dart`, `services/navigation_service.dart` | **Готово** (коридор, группы 70/30 м, гейт финиша, потеря GPS, публикация `NavigationState`) |
 | Foreground-сервис и разрешения | `services/foreground_nav_service.dart`, `AndroidManifest.xml` | **Готово** (`flutter_foreground_task` с `wakeLock`, локация и уведомления) |
-| Экран навигации и старт | `screens/navigation_screen.dart`, `main.dart` | **Готово** (4 фазы, диалог выхода с экспортом, recovery трека, запуск сервиса) |
+| Экран навигации и старт | `screens/navigation_screen.dart`, `main.dart` | **Готово** (4 фазы, отладочный журнал, диалог выхода с экспортом GPX + POI, recovery трека, проверка покрытия) |
+| Настройки и TTS | `screens/settings_screen.dart`, `services/nav_announcer.dart`, `MainActivity.kt` | **Готово** (все 22 параметра с валидацией, индикатор прочитанной карты, нативный Android TTS за флагом) |
+| Справка и журнал | `screens/help_screen.dart`, `screens/log_screen.dart` | **Готово** (конвенция нумерации, просмотр/копирование/очистка логов) |
 | Информация | `screens/info_screen.dart` | **Готово** |
 | Справка | `screens/help_screen.dart` | **Не реализовано** |
 | Тесты | `test/route_service_test.dart`, `test/route_matcher_engine_test.dart`, `test/road_classifier_test.dart`, `test/route_simplifier_test.dart`, `test/nav_event_arbiter_test.dart`, `test/gps_manager_test.dart`, `test/navigation_service_test.dart` | **Покрыты граф, классификатор, T24, геометрия, упрощение, арбитр, GPS и replay-сценарии T25** |
@@ -602,17 +604,16 @@ class MatchResult {
 
 - [x] **T9. Упрощение маршрута** — `RouteSimplifier` (`lib/services/route_simplifier.dart`, Дуглас–Пекер в метрах) + липкая проекция `projectInWindow` и `projectCandidates` в `RouteService`; тесты в `test/route_simplifier_test.dart` и `test/route_service_test.dart`.
 
-- [x] **T10 (сервис). Настройки навигации** — `NavigationSettings` + `SettingsService` (`lib/services/settings_service.dart`) поверх `SharedPreferences`; все 22 ключа §4.11, валидация (включая связку radius/interval), флаг `pref_is_recording_track` (остаётся UI экрана настроек).
-
-**T21a. Минимальный TTS за флагом** — `flutter_tts`, `tts_enabled` (выкл по умолчанию), озвучка выбранного события, `stop()`; полевой тест с выключенным экраном. Полная очередь/атрибуты/адаптация скоростью — T21.
+- [x] **T10. Настройки навигации** — `NavigationSettings` + `SettingsService` + UI в `SettingsScreen` (`lib/screens/settings_screen.dart`); все 22 ключа §4.11, валидация (включая связку radius/interval).
+- [x] **T21a. Минимальный TTS за флагом** — нативный Android `TextToSpeech` (`MainActivity.kt` + `TtsNavAnnouncer` в `lib/services/nav_announcer.dart`), `tts_enabled` (выкл по умолчанию), озвучка выбранного события, `stop()`.
 
 ### P2 — удобство
 
-**T11.** «Карта прочитана: <имя>» в `SettingsScreen`.
-**T12.** UI выбора `export_dir` (SAF) + статус доступа.
-**T13.** `HelpScreen` — реальное содержимое, **обязательно конвенция нумерации** («от назад к прямо», крутой = первый) и отличие геометрических предупреждений.
-**T14.** Валидация GPX — русские сообщения; предстартовое предупреждение о покрытии картой (переиспользовать `_checkRouteAgainstMap`).
-**T15.** Экран журнала — просмотр, шаринг, очистка.
+- [x] **T11.** «Карта прочитана: `<имя>`» в `SettingsScreen`.
+- [ ] **T12.** UI выбора `export_dir` (SAF) + статус доступа (сейчас используется прямой экспорт в `/storage/emulated/0/Download/Susanin40/` с fallback во внутренний `exports/`).
+- [x] **T13.** `HelpScreen` — полное содержимое, объяснение конвенции нумерации («от назад к прямо», крутой = первый) и отличия геометрических предупреждений.
+- [x] **T14.** Валидация GPX (`<trkpt>`/`<rtept>`, русские сообщения) и предстартовое предупреждение о проценте покрытия маршрута картой (`_checkRouteCoverage`).
+- [x] **T15.** `LogScreen` (`lib/screens/log_screen.dart`) — просмотр файлов логов, копирование, очистка.
 
 ### P3 — техдолг и будущее
 

@@ -8,6 +8,7 @@ import '../services/map_service.dart';
 import '../services/nav_announcer.dart';
 import '../services/navigation_service.dart';
 import '../services/settings_service.dart';
+import '../services/storage_picker_service.dart';
 import '../services/track_recorder.dart';
 
 /// Экран голосового ведения по маршруту (§3, §4.7, §4.9, §4.10, §8 T4).
@@ -97,9 +98,9 @@ class _NavigationScreenState extends State<NavigationScreen>
     while (!exportedOrDiscarded && mounted) {
       try {
         if (widget.trackRecorder.pointCount > 0) {
-          final exporter = LocalFallbackExportWriter(
-            widget.trackRecorder.supportDirectory,
-          );
+          final targetDir = widget.settingsService.current.exportDirUri ??
+              StoragePickerService.defaultExportDirPath;
+          final exporter = DirectoryExportWriter(targetDir);
           final savedPath = await widget.trackRecorder.exportToGpx(
             routeName: widget.routeName,
             exporter: exporter,

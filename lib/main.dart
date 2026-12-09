@@ -1,13 +1,13 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:xml/xml.dart';
 import 'package:mapsforge_flutter_core/projection.dart';
 import 'package:mapsforge_flutter_core/model.dart';
-import 'package:filesystem_picker/filesystem_picker.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'screens/help_screen.dart';
 import 'screens/info_screen.dart';
+import 'screens/log_screen.dart';
 import 'screens/navigation_screen.dart';
 import 'screens/settings_screen.dart';
 import 'services/foreground_nav_service.dart';
@@ -20,6 +20,7 @@ import 'services/route_map_matcher.dart';
 import 'services/route_service.dart';
 import 'services/route_simplifier.dart';
 import 'services/settings_service.dart';
+import 'services/storage_picker_service.dart';
 import 'services/track_recorder.dart';
 import 'theme.dart';
 
@@ -29,7 +30,6 @@ void main() {
 
 class SusaninApp extends StatefulWidget {
   const SusaninApp({super.key});
-
   @override
   State<SusaninApp> createState() => _SusaninAppState();
 }
@@ -38,7 +38,6 @@ class _SusaninAppState extends State<SusaninApp> {
   final GlobalKey<ScaffoldMessengerState> _messengerKey =
       GlobalKey<ScaffoldMessengerState>();
   AppTheme _theme = AppTheme.white;
-
   @override
   void initState() {
     super.initState();
@@ -83,27 +82,26 @@ class MainScreen extends StatefulWidget {
   final AppTheme currentTheme;
   final Function(AppTheme) onThemeChanged;
   final GlobalKey<ScaffoldMessengerState> messengerKey;
-
   const MainScreen({
     super.key,
     required this.currentTheme,
     required this.onThemeChanged,
     required this.messengerKey,
   });
-
   @override
   State<MainScreen> createState() => _MainScreenState();
 }
 
 class _MainScreenState extends State<MainScreen> {
   static const _gpxPathKey = 'gpx_file_path';
-
+  static const _incomingGpxChannel = MethodChannel(
+    'by.fortydegree.susanin40/incoming_gpx',
+  );
   final RouteService _routeService = RouteService();
   SettingsService? _settingsService;
   LogService? _logService;
   TrackRecorder? _trackRecorder;
   ForegroundNavService? _foregroundService;
-
   String? _mapPath;
   String? _gpxPath;
   String? _trackName;
@@ -114,11 +112,31 @@ class _MainScreenState extends State<MainScreen> {
   bool _startingNav = false;
   bool _appendPendingTrack = false;
   String? _mapCheckInfo;
-
   @override
   void initState() {
     super.initState();
+    _incomingGpxChannel.setMethodCallHandler(_handleIncomingGpxCall);
     _bootstrapApp();
+  }
+
+  Future<dynamic> _handleIncomingGpxCall(MethodCall call) async {
+    if (call.method == 'onGpxReceived' && call.arguments is String) {
+      await _applyIncomingGpx(call.arguments as String);
+    }
+  }
+
+  Future<void> _applyIncomingGpx(String path) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_gpxPathKey, path);
+    if (!mounted) return;
+    setState(() {
+      _error = null;
+      _trackName = null;
+      _pointCount = null;
+      _distanceKm = null;
+      _gpxPath = path;
+    });
+    await _parseGpx(path);
   }
 
   Future<void> _bootstrapApp() async {
@@ -126,24 +144,35 @@ class _MainScreenState extends State<MainScreen> {
     final log = await LogService.create();
     final recorder = await TrackRecorder.create(log: log);
     final fgService = ForegroundNavService(log: log);
-
     _settingsService = settings;
     _logService = log;
     _trackRecorder = recorder;
     _foregroundService = fgService;
-
     await _checkTrackRecovery(recorder, settings);
     await _initMap();
-    await _loadSavedGpx();
+    String? initialIncomingPath;
+    try {
+      initialIncomingPath = await _incomingGpxChannel.invokeMethod<String>(
+        'consumeInitialGpx',
+      );
+    } catch (_) {}
+    if (initialIncomingPath != null &&
+        initialIncomingPath.isNotEmpty &&
+        await File(initialIncomingPath).exists()) {
+      await _applyIncomingGpx(initialIncomingPath);
+    } else {
+      await _loadSavedGpx();
+    }
   }
 
   Future<void> _checkTrackRecovery(
     TrackRecorder recorder,
     SettingsService settings,
   ) async {
-    final recovery = await recorder.checkRecoveryState(settings.isRecordingTrack);
+    final recovery = await recorder.checkRecoveryState(
+      settings.isRecordingTrack,
+    );
     if (recovery.status != TrackRecoveryStatus.promptUser || !mounted) return;
-
     final String? choice = await showDialog<String>(
       context: context,
       barrierDismissible: false,
@@ -168,10 +197,12 @@ class _MainScreenState extends State<MainScreen> {
         ],
       ),
     );
-
     if (choice == 'export') {
       try {
-        final exporter = LocalFallbackExportWriter(recorder.supportDirectory);
+        final targetDir =
+            settings.current.exportDirUri ??
+            StoragePickerService.defaultExportDirPath;
+        final exporter = DirectoryExportWriter(targetDir);
         final saved = await recorder.exportToGpx(
           routeName: _trackName ?? 'recovered',
           exporter: exporter,
@@ -179,15 +210,15 @@ class _MainScreenState extends State<MainScreen> {
         await recorder.clear();
         await settings.setRecordingTrack(false);
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Трек экспортирован: $saved')),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('Трек экспортирован: $saved')));
         }
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Ошибка экспорта: $e')),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('Ошибка экспорта: $e')));
         }
       }
     } else if (choice == 'delete') {
@@ -232,46 +263,21 @@ class _MainScreenState extends State<MainScreen> {
       _pointCount = null;
       _distanceKm = null;
     });
-
-    final status = await Permission.manageExternalStorage.request();
-    if (!mounted) return;
-
-    if (!status.isGranted) {
-      setState(() {
-        _error = status.isPermanentlyDenied
-            ? 'Разрешение отклонено навсегда. Включите его в настройках приложения.'
-            : 'Нет разрешения на доступ к файлам.';
-      });
-      if (status.isPermanentlyDenied) {
-        await openAppSettings();
-      }
-      return;
-    }
-
-    final rootDirectory = Directory('/storage/emulated/0');
-    if (!await rootDirectory.exists()) {
-      if (!mounted) return;
-      setState(() => _error = 'Не удалось получить доступ к хранилищу');
-      return;
-    }
-
-    if (!mounted) return;
-
-    final String? pickedPath = await FilesystemPicker.open(
-      title: 'Выберите файл трека',
+    final pick = await StoragePickerService.pickFile(
       context: context,
-      rootDirectory: rootDirectory,
-      fsType: FilesystemType.file,
-      fileTileSelectMode: FileTileSelectMode.wholeTile,
+      title: 'Выберите файл трека (.gpx)',
+      allowedExtensions: const <String>['.gpx'],
     );
-
     if (!mounted) return;
-    if (pickedPath == null) return;
-
+    if (pick.error != null) {
+      setState(() => _error = pick.error);
+      return;
+    }
+    if (pick.path == null) return;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_gpxPathKey, pickedPath);
-    setState(() => _gpxPath = pickedPath);
-    await _parseGpx(pickedPath);
+    await prefs.setString(_gpxPathKey, pick.path!);
+    setState(() => _gpxPath = pick.path);
+    await _parseGpx(pick.path!);
   }
 
   Future<void> _parseGpx(String path) async {
@@ -282,11 +288,9 @@ class _MainScreenState extends State<MainScreen> {
       _pointCount = null;
       _distanceKm = null;
     });
-
     try {
       final content = await File(path).readAsString();
       final document = XmlDocument.parse(content);
-
       String? trackName;
       final trkElements = document.findAllElements('trk');
       if (trkElements.isNotEmpty) {
@@ -295,60 +299,74 @@ class _MainScreenState extends State<MainScreen> {
           trackName = nameNode.innerText.trim();
         }
       }
-
-      final trkpts = document.findAllElements('trkpt').toList();
-
-      if (trkpts.isEmpty) {
-        setState(() => _error = 'Файл не содержит точек маршрута');
+      var routeElements = document.findAllElements('trkpt').toList();
+      if (routeElements.isEmpty) {
+        routeElements = document.findAllElements('rtept').toList();
+        if (trackName == null) {
+          final rteElements = document.findAllElements('rte');
+          if (rteElements.isNotEmpty) {
+            trackName = rteElements.first
+                .findElements('name')
+                .firstOrNull
+                ?.innerText
+                .trim();
+          }
+        }
+      }
+      if (routeElements.isEmpty) {
+        setState(
+          () => _error =
+              'GPX-файл не содержит точек маршрута (<trkpt> или <rtept>)',
+        );
         return;
       }
-
       final List<LatLong> rawPoints = <LatLong>[];
-
-      for (final pt in trkpts) {
+      for (final pt in routeElements) {
         final latStr = pt.getAttribute('lat');
         final lonStr = pt.getAttribute('lon');
         if (latStr == null || lonStr == null) continue;
-
         final lat = double.tryParse(latStr);
         final lon = double.tryParse(lonStr);
         if (lat == null || lon == null) continue;
-
+        if (lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0) continue;
         rawPoints.add(LatLong(lat, lon));
       }
-
       if (rawPoints.length < 2) {
-        setState(() => _error = 'В маршруте должно быть не менее 2 точек');
+        setState(
+          () =>
+              _error = 'В маршруте должно быть не менее 2 корректных координат',
+        );
         return;
       }
-
       final double toleranceM =
           _settingsService?.current.simplifyToleranceM ?? 5.0;
-      final List<LatLong> activePoints = RouteSimplifier.shouldSimplify(rawPoints)
+      final List<LatLong> activePoints =
+          RouteSimplifier.shouldSimplify(rawPoints)
           ? RouteSimplifier.simplify(rawPoints, toleranceM: toleranceM)
           : rawPoints;
-
       if (activePoints.length != rawPoints.length) {
         _logService?.info(
           'Упрощено точек маршрута: ${rawPoints.length} -> ${activePoints.length}',
         );
       }
-
       _routeService.load(activePoints);
-
-      _mapCheckInfo = 'Анализ карты...';
+      String? coverageInfo;
       if (MapService.instance.isLoaded && activePoints.isNotEmpty) {
-        await _checkRouteAgainstMap(activePoints);
+        coverageInfo = await _checkRouteCoverage(activePoints);
       }
-
+      if (!mounted) return;
       setState(() {
         _trackName = trackName;
         _pointCount = activePoints.length;
         _distanceKm = _routeService.totalLengthM / 1000.0;
+        _mapCheckInfo = coverageInfo;
       });
+    } on XmlException {
+      if (!mounted) return;
+      setState(() => _error = 'Файл повреждён или не является корректным GPX');
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = 'Ошибка чтения файла: $e');
+      setState(() => _error = 'Ошибка чтения GPX-файла: $e');
     } finally {
       if (mounted) {
         setState(() => _loading = false);
@@ -356,143 +374,54 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
-  Future<void> _checkRouteAgainstMap(List<LatLong> points) async {
+  /// Предстартовая проверка покрытия маршрута выбранной картой (§4.13, §8 T14).
+  Future<String> _checkRouteCoverage(List<LatLong> points) async {
     try {
+      final mapFile = MapService.instance.mapFile!;
+      final bbox = await mapFile.getBoundingBox();
       final proj = MercatorProjection.fromZoomlevel(17);
-      final Set<Tile> uniqueTiles = {};
-
-      for (var pt in points) {
-        final tx = proj.longitudeToTileX(pt.longitude);
-        final ty = proj.latitudeToTileY(pt.latitude);
-        uniqueTiles.add(Tile(tx, ty, 17, 0));
-      }
-
-      final Set<String> processedNodes = {};
-      final List<String> gpxLines = [];
-      final List<String> excludedLines = [];
-
-      for (var tile in uniqueTiles) {
-        final bundle = await MapService.instance.mapFile!.readMapDataSingle(tile);
-        final validWays = bundle.ways.where((w) => w.tags.getTag('highway') != null).toList();
-        if (validWays.isEmpty) continue;
-
-        final Map<String, int> nodeCounts = {};
-        final Map<String, Set<Way>> nodeToWays = {};
-        for (var w in validWays) {
-          for (var segment in w.latLongs) {
-            for (var coord in segment) {
-              final cKey = '${coord.latitude.toStringAsFixed(5)},${coord.longitude.toStringAsFixed(5)}';
-              nodeCounts[cKey] = (nodeCounts[cKey] ?? 0) + 1;
-              nodeToWays.putIfAbsent(cKey, () => {}).add(w);
-            }
-          }
+      int coveredPoints = 0;
+      final Set<Tile> checkedTiles = <Tile>{};
+      final Map<Tile, bool> tileHasRoads = <Tile, bool>{};
+      for (final pt in points) {
+        final inBounds =
+            pt.latitude >= bbox.minLatitude &&
+            pt.latitude <= bbox.maxLatitude &&
+            pt.longitude >= bbox.minLongitude &&
+            pt.longitude <= bbox.maxLongitude;
+        if (!inBounds) continue;
+        final tile = Tile(
+          proj.longitudeToTileX(pt.longitude),
+          proj.latitudeToTileY(pt.latitude),
+          17,
+          0,
+        );
+        if (!checkedTiles.contains(tile)) {
+          checkedTiles.add(tile);
+          final bundle = await mapFile.readMapDataSingle(tile);
+          tileHasRoads[tile] = bundle.ways.any(
+            (w) => w.tags.getTag('highway') != null,
+          );
         }
-
-        for (var entry in nodeCounts.entries) {
-          if (entry.value >= 2 && !processedNodes.contains(entry.key)) {
-
-            final parts = entry.key.split(',');
-            final lat = parts[0];
-            final lon = parts[1];
-            final ways = nodeToWays[entry.key]!;
-
-            final List<String> allTags = [];
-            for (var w in ways) {
-              final tagList = w.tags.tags;
-              final tagString = tagList.map((t) => '${t.key}=${t.value}').join(', ');
-              if (tagString.isNotEmpty) {
-                allTags.add('($tagString)');
-              }
-            }
-
-            // Исключаем узлы, где ровно 2 примыкания и обе являются крайними точками (просто стык)
-            if (entry.value == 2) {
-              bool allEndpoints = true;
-              for (var w in ways) {
-                if (!_isEndpoint(w, double.parse(lat), double.parse(lon))) {
-                  allEndpoints = false;
-                  break;
-                }
-              }
-              if (allEndpoints) {
-                final exNameText = 'X${entry.value}: ${allTags.join(' | ')}';
-                excludedLines.add('  <wpt lat="$lat" lon="$lon"><name>$exNameText</name></wpt>');
-                continue;
-              }
-            }
-
-            processedNodes.add(entry.key);
-
-            final waysInfo = allTags;
-            final nodeIndex = processedNodes.length;
-            final nameText = '${nodeIndex}Y${entry.value}: ${waysInfo.join(' | ')}';
-
-            gpxLines.add('  <wpt lat="$lat" lon="$lon"><name>$nameText</name></wpt>');
-          }
+        if (tileHasRoads[tile] == true) {
+          coveredPoints++;
         }
       }
-
-      final trackName = _trackName ?? 'route';
-      final safeName = trackName.replaceAll(RegExp(r'[^\w\s\-]'), '').trim().replaceAll(' ', '_');
-      final filePath = '/storage/emulated/0/Download/${safeName}_v.gpx';
-      final excludedFilePath = '/storage/emulated/0/Download/${safeName}_excluded.gpx';
-
-      StringBuffer gpx = StringBuffer();
-      gpx.writeln('<?xml version="1.0" encoding="UTF-8"?>');
-      gpx.writeln('<gpx version="1.1" creator="Susanin40" xmlns="http://www.topografix.com/GPX/1/1">');
-      for (var line in gpxLines) {
-        gpx.writeln(line);
+      final int pct = ((coveredPoints / points.length) * 100).round();
+      if (pct >= 95) {
+        return 'Покрытие картой: $pct%';
       }
-      gpx.writeln('</gpx>');
-      await File(filePath).writeAsString(gpx.toString());
-
-      StringBuffer exGpx = StringBuffer();
-      exGpx.writeln('<?xml version="1.0" encoding="UTF-8"?>');
-      exGpx.writeln('<gpx version="1.1" creator="Susanin40" xmlns="http://www.topografix.com/GPX/1/1">');
-      for (var line in excludedLines) {
-        exGpx.writeln(line);
-      }
-      exGpx.writeln('</gpx>');
-      await File(excludedFilePath).writeAsString(exGpx.toString());
-
-      if (!mounted) return;
-      setState(() {
-        _mapCheckInfo = 'Найдено: ${gpxLines.length} | Исключено: ${excludedLines.length}\n$filePath\n$excludedFilePath';
-      });
+      return 'Предупреждение: карта покрывает $pct% маршрута';
     } catch (e) {
-      if (mounted) {
-        setState(() => _mapCheckInfo = 'Ошибка анализа карты: $e');
-      }
+      return 'Не удалось проверить покрытие картой: $e';
     }
   }
-  bool _isEndpoint(Way w, double lat, double lon) {
-    if (w.latLongs.isEmpty) return false;
-    final targetLat = lat.toStringAsFixed(5);
-    final targetLon = lon.toStringAsFixed(5);
 
-    for (var segment in w.latLongs) {
-      if (segment.isEmpty) continue;
-      final firstPoint = segment.first;
-      final lastPoint = segment.last;
-
-      if (firstPoint.latitude.toStringAsFixed(5) == targetLat &&
-          firstPoint.longitude.toStringAsFixed(5) == targetLon) {
-        return true;
-      }
-
-      if (lastPoint.latitude.toStringAsFixed(5) == targetLat &&
-          lastPoint.longitude.toStringAsFixed(5) == targetLon) {
-        return true;
-      }
-    }
-    return false;
-  }
   Future<void> _startNavigation() async {
     final settings = _settingsService;
     final recorder = _trackRecorder;
     final fgService = _foregroundService;
     final mapPath = _mapPath;
-
     if (settings == null ||
         recorder == null ||
         fgService == null ||
@@ -500,15 +429,12 @@ class _MainScreenState extends State<MainScreen> {
         !_routeService.isLoaded) {
       return;
     }
-
     setState(() {
       _startingNav = true;
       _error = null;
     });
-
     final perm = await fgService.ensurePermissions();
     if (!mounted) return;
-
     if (!perm.granted) {
       setState(() {
         _startingNav = false;
@@ -516,16 +442,15 @@ class _MainScreenState extends State<MainScreen> {
       });
       return;
     }
-
     await fgService.startService();
-
     final gpsManager = GpsManager(
       source: AndroidLocationManagerSource(),
       settings: settings.current,
       log: _logService,
     );
-    final announcer = DebugNotifier(
+    final announcer = TtsNavAnnouncer(
       messengerKey: widget.messengerKey,
+      isTtsEnabled: () => settings.current.ttsEnabled,
       log: _logService,
     );
     final navService = NavigationService(
@@ -537,18 +462,11 @@ class _MainScreenState extends State<MainScreen> {
       trackRecorder: recorder,
       settingsService: settings,
     );
-
     final bool append = _appendPendingTrack;
     _appendPendingTrack = false;
-
-    await navService.start(
-      mapLocalPath: mapPath,
-      appendTrack: append,
-    );
-
+    await navService.start(mapLocalPath: mapPath, appendTrack: append);
     if (!mounted) return;
     setState(() => _startingNav = false);
-
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => NavigationScreen(
@@ -567,8 +485,10 @@ class _MainScreenState extends State<MainScreen> {
   @override
   Widget build(BuildContext context) {
     final bool canStart =
-        !_loading && !_startingNav && _mapPath != null && _routeService.isLoaded;
-
+        !_loading &&
+        !_startingNav &&
+        _mapPath != null &&
+        _routeService.isLoaded;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Susanin 40°'),
@@ -587,6 +507,18 @@ class _MainScreenState extends State<MainScreen> {
               );
               await _initMap();
             },
+          ),
+          IconButton(
+            icon: const Icon(Icons.article_outlined),
+            tooltip: 'Журнал',
+            onPressed: _logService == null
+                ? null
+                : () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => LogScreen(logService: _logService!),
+                    ),
+                  ),
           ),
           IconButton(
             icon: const Icon(Icons.help_outline),
@@ -632,7 +564,12 @@ class _MainScreenState extends State<MainScreen> {
             if (_mapCheckInfo != null)
               Text(
                 _mapCheckInfo!,
-                style: const TextStyle(color: Colors.blue),
+                style: TextStyle(
+                  color: _mapCheckInfo!.startsWith('Предупреждение')
+                      ? Colors.deepOrange
+                      : Colors.green,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             const Spacer(),
             if (_mapPath == null)
@@ -660,4 +597,3 @@ class _MainScreenState extends State<MainScreen> {
     );
   }
 }
-

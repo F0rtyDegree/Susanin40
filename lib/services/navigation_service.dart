@@ -7,6 +7,7 @@ import '../models/gps_models.dart';
 import '../models/nav_event.dart';
 import '../models/navigation_state.dart';
 import '../models/road_models.dart';
+import '../models/track_poi.dart';
 import '../utils/geo.dart';
 import 'gps_manager.dart';
 import 'log_service.dart';
@@ -56,6 +57,7 @@ class NavigationService {
   int _passedPoints = 0;
   LatLong? _lastValidCoord;
   double? _lastValidCourseDeg;
+  double? _lastValidSpeedMps;
   LatLong? _lastProjectedCoord;
   NavigationService({
     required this.routeService,
@@ -133,6 +135,7 @@ class NavigationService {
     _passedPoints = 0;
     _lastValidCoord = null;
     _lastValidCourseDeg = null;
+    _lastValidSpeedMps = null;
     _lastProjectedCoord = null;
   }
 
@@ -166,8 +169,9 @@ class NavigationService {
       _buildDone = true;
       _buildProgressText = null;
       log?.info(
-        'Карта подготовлена: узлов=${res.junctions.length}, геом.поворотов=res.geomTurns.length, якорей={res.anchors.length}',
+        'Карта подготовлена: узлов=${res.junctions.length}, геом.поворотов=${res.geomTurns.length}, якорей=${res.anchors.length}',
       );
+      _recordBuildDiagnosticPois(res);
       _publishState();
     } catch (e) {
       if (_phase == NavigationPhase.arrived) return;
@@ -210,6 +214,7 @@ class NavigationService {
     final GpsFix fix = tick.validFix!;
     _lastValidCoord = fix.latLong;
     _lastValidCourseDeg = tick.courseDeg;
+    _lastValidSpeedMps = tick.speedMps;
     if (_phase == NavigationPhase.waitingGps) {
       if (!_buildDone) {
         _gpsLostCounter = 0;
@@ -412,7 +417,7 @@ class NavigationService {
       _announcedKeys.clear();
       _lastGroupAnchorM = _currentSOnRouteM;
       log?.debug(
-        'Tick #tickIndex: сброс announcedKeys по уходу вперёд (s={_currentSOnRouteM.toStringAsFixed(0)} м)',
+        'Tick #$tickIndex: сброс announcedKeys по уходу вперёд (s=${_currentSOnRouteM.toStringAsFixed(0)} м)',
       );
     }
   }
@@ -566,11 +571,13 @@ class NavigationService {
         }
       }
       if (nextAnchor != null) {
-        final AnchorKey anchorKey =
-            (nextAnchor.kind, nextAnchor.index, nextAnchor.passIndex);
+        final AnchorKey anchorKey = (
+          nextAnchor.kind,
+          nextAnchor.index,
+          nextAnchor.passIndex,
+        );
         final List<AnchorKey> members = <AnchorKey>[anchorKey];
         final List<String> texts = <String>[_anchorText(match, nextAnchor)];
-
         for (final a in voicedAnchors) {
           if (members.length >= AppConfig.groupMax) break;
           final AnchorKey k = (a.kind, a.index, a.passIndex);
@@ -581,7 +588,6 @@ class NavigationService {
             texts.add(_anchorText(match, a));
           }
         }
-
         _activeGroup = ActiveGroup(
           anchorKey: anchorKey,
           anchorSOnRouteM: nextAnchor.sOnRouteM,
@@ -593,18 +599,25 @@ class NavigationService {
     }
     final group = _activeGroup;
     if (group == null) return;
-
+    // Масштабирование дистанции первого предупреждения скоростью (T21): ~12 с упреждения
+    double effectiveWarn1M = _cfg.warn1M;
+    if (_cfg.speedScalingEnabled && _lastValidSpeedMps != null) {
+      final double speedScaled =
+          ((_lastValidSpeedMps! * 12.0) / 10.0).round() * 10.0;
+      if (speedScaled > effectiveWarn1M) {
+        effectiveWarn1M = speedScaled;
+      }
+    }
     final double d = group.anchorSOnRouteM - _currentSOnRouteM;
     if (d > _cfg.warn2M &&
-        d <= _cfg.warn1M &&
+        d <= effectiveWarn1M &&
         !group.firedStages.contains(ApproachStage.approach70)) {
       group.firedStages.add(ApproachStage.approach70);
-      final int distPrefix = _cfg.warn1M.round();
+      final int distPrefix = (effectiveWarn1M / 10.0).round() * 10;
       incomingEvents.add(
         NavEvent(
           type: NavEventType.turnGroup,
           text: 'через $distPrefix м ${group.commandText}',
-
           atM: group.anchorSOnRouteM,
           stage: ApproachStage.approach70,
           steps: group.steps,
@@ -672,26 +685,157 @@ class NavigationService {
       }
     }
   }
+
   Future<void> _arbitrateAndAnnounce(
     int tickIndex,
     List<NavEvent> incomingEvents,
   ) async {
     final selected = _arbiter.selectForTick(tickIndex, incomingEvents);
     if (selected != null) {
+      _recordAnnouncedPoi(selected);
       await announcer.announce(selected);
     }
+  }
+
+  void _recordBuildDiagnosticPois(MatchResult res) {
+    final now = DateTime.now().toUtc();
+    // 1. Немые/отброшенные проходы узлов карты -> жёлтые флажки
+    for (final j in res.junctions) {
+      for (final p in j.passes) {
+        if (!p.isManeuver || p.text.isEmpty) {
+          final reason = !p.isManeuver
+              ? 'отброшен (sameWay или равнозначный)'
+              : 'молчим (прямо, нет лучшей боковой)';
+          final armsDesc = j.arms
+              .map(
+                (a) => '${a.azimuthDeg.round()}°(${a.level.name},${a.highway})',
+              )
+              .join(', ');
+          trackRecorder.recordPoi(
+            TrackPoi(
+              lat: j.latLong.latitude,
+              lon: j.latLong.longitude,
+              name: '[SILENT_NODE] #${j.index} (deg=${j.degree})',
+              description:
+                  's=${p.sOnRouteM.round()}m | $reason | arms: $armsDesc',
+              symbol: 'Flag, Yellow',
+              timestampUtc: now,
+            ),
+          );
+        }
+      }
+    }
+    // 2. Непокрытые изломы маршрута > 30° без якоря -> красные флажки
+    for (final item in res.coverage.items) {
+      if (!item.hasVoicedAnchor) {
+        final pt = _interpolateRouteAtS(item.sOnRouteM);
+        trackRecorder.recordPoi(
+          TrackPoi(
+            lat: pt.latitude,
+            lon: pt.longitude,
+            name: '[UNCOVERED_BEND] ${item.angleDeg.round()}°',
+            description:
+                's=${item.sOnRouteM.round()}m | Излом ${item.angleDeg.toStringAsFixed(1)}° без озвучиваемого якоря в 25 м',
+            symbol: 'Flag, Red',
+            timestampUtc: now,
+          ),
+        );
+      }
+    }
+  }
+
+  void _recordAnnouncedPoi(NavEvent event) {
+    final pos =
+        _lastValidCoord ?? _lastProjectedCoord ?? routeService.points.first;
+    final String tag;
+    switch (event.type) {
+      case NavEventType.turnGroup:
+        tag = event.stage == ApproachStage.approach70 ? '[70m]' : '[30m]';
+        break;
+      case NavEventType.offRouteExit:
+      case NavEventType.offRouteRepeat:
+      case NavEventType.offRouteReturn:
+      case NavEventType.otherBranch:
+        tag = '[OFF]';
+        break;
+      case NavEventType.gpsLost:
+      case NavEventType.gpsOk:
+        tag = '[GPS]';
+        break;
+      case NavEventType.arrived:
+        tag = '[ARRIVED]';
+        break;
+    }
+    trackRecorder.recordPoi(
+      TrackPoi(
+        lat: pos.latitude,
+        lon: pos.longitude,
+        name: '$tag ${event.text}',
+        description:
+            's=${_currentSOnRouteM.round()}m, d_route=${_distanceToRouteM.toStringAsFixed(1)}m, '
+            'course=${_lastValidCourseDeg?.round() ?? "null"}',
+        symbol: 'Flag, Blue',
+        timestampUtc: DateTime.now().toUtc(),
+      ),
+    );
+  }
+
+  void _recordMissedAnchorsOnStop() {
+    final match = _matchResult;
+    if (match == null) return;
+    final now = DateTime.now().toUtc();
+    for (final a in match.anchors) {
+      if (!a.isVoiced) continue;
+      final AnchorKey key = (a.kind, a.index, a.passIndex);
+      if (_announcedKeys.contains(key)) continue;
+      final LatLong coord = a.kind == 0
+          ? match.junctions[a.index].latLong
+          : _interpolateRouteAtS(a.sOnRouteM);
+      final String text = _anchorText(match, a);
+      trackRecorder.recordPoi(
+        TrackPoi(
+          lat: coord.latitude,
+          lon: coord.longitude,
+          name: '[MISSED_ANCHOR] $text',
+          description:
+              's=${a.sOnRouteM.round()}m, kind=${a.kind} | Не пройден или пропущен (вне коридора / GPS)',
+          symbol: 'Flag, Red',
+          timestampUtc: now,
+        ),
+      );
+    }
+  }
+
+  LatLong _interpolateRouteAtS(double targetS) {
+    final pts = routeService.points;
+    final cum = routeService.cumulative;
+    if (pts.isEmpty) return LatLong(0, 0);
+    if (targetS <= 0) return pts.first;
+    if (targetS >= cum.last) return pts.last;
+    for (int i = 0; i < cum.length - 1; i++) {
+      if (targetS >= cum[i] && targetS <= cum[i + 1]) {
+        final len = cum[i + 1] - cum[i];
+        final t = len > 0 ? ((targetS - cum[i]) / len).clamp(0.0, 1.0) : 0.0;
+        return LatLong(
+          pts[i].latitude + (pts[i + 1].latitude - pts[i].latitude) * t,
+          pts[i].longitude + (pts[i + 1].longitude - pts[i].longitude) * t,
+        );
+      }
+    }
+    return pts.last;
   }
 
   void _publishState() {
     final totalPts = routeService.points.length;
     final remainingM = max(0.0, routeService.totalLengthM - _currentSOnRouteM);
-
     String nextText = '—';
     if (_phase == NavigationPhase.navigating) {
       final group = _activeGroup;
       if (group != null) {
-        final int distToAnchor =
-            max(0, (group.anchorSOnRouteM - _currentSOnRouteM).round());
+        final int distToAnchor = max(
+          0,
+          (group.anchorSOnRouteM - _currentSOnRouteM).round(),
+        );
         nextText = 'через $distToAnchor м ${group.commandText}';
       } else if (_matchResult != null) {
         for (final a in _matchResult!.anchors) {
@@ -706,7 +850,6 @@ class NavigationService {
         }
       }
     }
-
     _state.value = NavigationState(
       phase: _phase,
       buildProgressText: _buildProgressText,
@@ -728,6 +871,7 @@ class NavigationService {
     _tickSub = null;
     await _rawFixSub?.cancel();
     _rawFixSub = null;
+    _recordMissedAnchorsOnStop();
     await gpsManager.stop();
     await announcer.stop();
     await trackRecorder.stop();

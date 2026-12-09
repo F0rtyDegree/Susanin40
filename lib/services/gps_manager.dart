@@ -89,7 +89,7 @@ class FakeGpsPlatformSource implements GpsPlatformSource {
   }
 }
 
-/// Менеджер GPS: watchdog-тик, окно валидности W и адаптивный расчёт курса (§4.4, §4.5, §8 T1).
+/// Менеджер GPS: watchdog-тик, окно валидности W и адаптивный расчёт курса и скорости (§4.4, §4.5, §8 T1).
 class GpsManager {
   final GpsPlatformSource _source;
   final NavigationSettings _settings;
@@ -176,13 +176,16 @@ class GpsManager {
 
     final GpsFix? validFix = _evaluateValidityWindow(fix, nowUtc);
     double? courseDeg;
+    double? speedMps;
 
     if (validFix != null) {
       _validHistory.add(validFix);
       if (_validHistory.length > _settings.courseMaxLookbackN + 2) {
         _validHistory.removeAt(0);
       }
-      courseDeg = _computeAdaptiveCourse(validFix);
+      final motion = _computeAdaptiveMotion(validFix);
+      courseDeg = motion.courseDeg;
+      speedMps = motion.speedMps;
     }
 
     final tick = GpsTick(
@@ -191,12 +194,14 @@ class GpsManager {
       rawFix: fix,
       validFix: validFix,
       courseDeg: courseDeg,
+      speedMps: speedMps,
     );
 
     _log?.debug(
       'GPS tick #$_tickCounter: raw=${fix != null}, valid=${validFix != null}, '
       'window=${_validityWindow.length}/${_settings.gpsValidCount}, '
-      'course=${courseDeg?.toStringAsFixed(1) ?? "null"}',
+      'course=${courseDeg?.toStringAsFixed(1) ?? "null"}, '
+      'speed=${speedMps?.toStringAsFixed(1) ?? "null"}',
     );
 
     if (!_tickController.isClosed) {
@@ -261,8 +266,8 @@ class GpsManager {
     return newFix;
   }
 
-  /// Адаптивный расчёт курса по валидным фиксам (§4.4).
-  double? _computeAdaptiveCourse(GpsFix current) {
+  /// Адаптивный расчёт курса и скорости по валидным фиксам (§4.4, §8 T21).
+  ({double? courseDeg, double? speedMps}) _computeAdaptiveMotion(GpsFix current) {
     final int minK = _settings.courseLookbackN;
     final int maxK = _settings.courseMaxLookbackN;
     final double moveThresholdM = max(_settings.courseMinMoveM, current.accuracyM);
@@ -273,18 +278,22 @@ class GpsManager {
       if (pastIdx < 0) break;
 
       final GpsFix past = _validHistory[pastIdx];
-      final int spanSec = current.timestampUtc.difference(past.timestampUtc).inSeconds.abs();
+      final double spanSec =
+          current.timestampUtc.difference(past.timestampUtc).inMilliseconds.abs() / 1000.0;
       if (spanSec > AppConfig.courseMaxSpanSec) {
         break;
       }
 
       final double displacementM = distanceMeters(past.latLong, current.latLong);
-      if (displacementM >= moveThresholdM) {
-        return bearingDeg(past.latLong, current.latLong);
+      if (displacementM >= moveThresholdM && spanSec > 0) {
+        return (
+          courseDeg: bearingDeg(past.latLong, current.latLong),
+          speedMps: displacementM / spanSec,
+        );
       }
     }
 
-    return null;
+    return (courseDeg: null, speedMps: null);
   }
 
   Future<void> stop() async {

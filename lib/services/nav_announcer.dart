@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../models/nav_event.dart';
 import 'log_service.dart';
 
@@ -51,6 +52,43 @@ class DebugNotifier implements NavAnnouncer {
   @override
   Future<void> stop() async {
     messengerKey.currentState?.hideCurrentSnackBar();
+  }
+}
+
+/// Оповещатель с поддержкой минимального TTS за флагом ttsEnabled (§8 T21a).
+class TtsNavAnnouncer extends DebugNotifier {
+  static const MethodChannel _ttsChannel =
+      MethodChannel('by.fortydegree.susanin40/tts');
+
+  final bool Function() isTtsEnabled;
+
+  TtsNavAnnouncer({
+    required super.messengerKey,
+    required this.isTtsEnabled,
+    super.log,
+    super.isAppResumed,
+  });
+
+  @override
+  Future<void> announce(NavEvent event) async {
+    await super.announce(event);
+    if (!isTtsEnabled()) return;
+
+    try {
+      await _ttsChannel.invokeMethod<void>('speak', <String, dynamic>{
+        'text': event.text,
+      });
+    } catch (e) {
+      _log?.warn('Ошибка вызова TTS: $e');
+    }
+  }
+
+  @override
+  Future<void> stop() async {
+    await super.stop();
+    try {
+      await _ttsChannel.invokeMethod<void>('stop');
+    } catch (_) {}
   }
 }
 
