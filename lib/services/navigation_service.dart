@@ -599,11 +599,13 @@ class NavigationService {
     }
     final group = _activeGroup;
     if (group == null) return;
-    // Масштабирование дистанции первого предупреждения скоростью (T21): ~12 с упреждения
+    // Масштабирование дистанции первого предупреждения скоростью (T21): ~10 с упреждения, потолок 150 м
     double effectiveWarn1M = _cfg.warn1M;
     if (_cfg.speedScalingEnabled && _lastValidSpeedMps != null) {
-      final double speedScaled =
-          ((_lastValidSpeedMps! * 12.0) / 10.0).round() * 10.0;
+      final double speedScaled = min(
+        150.0,
+        ((_lastValidSpeedMps! * 10.0) / 10.0).round() * 10.0,
+      );
       if (speedScaled > effectiveWarn1M) {
         effectiveWarn1M = speedScaled;
       }

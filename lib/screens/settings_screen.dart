@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../services/map_service.dart';
 import '../services/settings_service.dart';
 import '../services/storage_picker_service.dart';
@@ -20,8 +21,12 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
+  static const MethodChannel _overlayChannel =
+      MethodChannel('by.fortydegree.susanin40/overlay');
+
   SettingsService? _settingsService;
   NavigationSettings _draft = const NavigationSettings();
+  bool _canDrawOverlays = false;
 
   bool _isPickingFile = false;
   bool _isPickingExportDir = false;
@@ -68,7 +73,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
         await _openMap(cur.mapFilePath!);
       }
     }
+    await _refreshOverlayPermission();
     if (mounted) setState(() {});
+  }
+
+  Future<void> _refreshOverlayPermission() async {
+    try {
+      final ok = await _overlayChannel.invokeMethod<bool>('canDrawOverlays') ?? false;
+      if (mounted) setState(() => _canDrawOverlays = ok);
+    } catch (_) {}
+  }
+
+  Future<void> _requestOverlayPermission() async {
+    try {
+      await _overlayChannel.invokeMethod<void>('requestOverlayPermission');
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      await _refreshOverlayPermission();
+    } catch (_) {}
   }
 
   void _syncControllersFromDraft(NavigationSettings s) {
@@ -326,6 +347,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onChanged: (v) =>
                 setState(() => _draft = _draft.copyWith(ttsEnabled: v)),
           ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Показывать подсказки поверх окон'),
+            subtitle: Text(
+              _canDrawOverlays
+                  ? 'Разрешение «Поверх других окон» активно'
+                  : 'Для показа поверх GPX-плеера разрешите отображение поверх окон',
+            ),
+            value: _draft.overlayBannerEnabled,
+            onChanged: (v) async {
+              setState(() => _draft = _draft.copyWith(overlayBannerEnabled: v));
+              if (v && !_canDrawOverlays) {
+                await _requestOverlayPermission();
+              }
+            },
+          ),
+          if (_draft.overlayBannerEnabled && !_canDrawOverlays)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: OutlinedButton(
+                onPressed: _requestOverlayPermission,
+                child: const Text('Выдать разрешение «Поверх других окон»'),
+              ),
+            ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Геометрические повороты (без нумерации)'),

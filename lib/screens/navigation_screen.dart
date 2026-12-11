@@ -40,12 +40,54 @@ class _NavigationScreenState extends State<NavigationScreen>
     with WidgetsBindingObserver {
   bool _isResumed = true;
   bool _isExiting = false;
+  String _lastNotificationBody = '';
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.debugNotifier.isAppResumed = () => _isResumed;
+    widget.navigationService.state.addListener(_onNavStateChanged);
+    _onNavStateChanged();
+  }
+
+  void _onNavStateChanged() {
+    final navState = widget.navigationService.state.value;
+    if (navState == null) return;
+
+    final String body;
+    switch (navState.phase) {
+      case NavigationPhase.waitingGps:
+        body = navState.buildProgressText ?? 'Ожидание GPS...';
+        break;
+      case NavigationPhase.navigating:
+        if (navState.gpsLost) {
+          body = 'Нет GPS';
+        } else if (navState.onRoute) {
+          body = navState.nextManeuverText == '—'
+              ? 'На маршруте'
+              : 'На маршруте • ${navState.nextManeuverText}';
+        } else {
+          body = 'Вне маршрута ${navState.distanceToRouteM.round()} м';
+        }
+        break;
+      case NavigationPhase.arrived:
+        body = 'Навигация завершена';
+        break;
+      case NavigationPhase.error:
+        body = navState.errorMessage ?? 'Ошибка подготовки карты';
+        break;
+    }
+
+    if (body != _lastNotificationBody) {
+      _lastNotificationBody = body;
+      unawaited(
+        widget.foregroundService.updateNotification(
+          title: 'Susanin 40°',
+          body: body,
+        ),
+      );
+    }
   }
 
   @override
@@ -60,6 +102,7 @@ class _NavigationScreenState extends State<NavigationScreen>
 
   @override
   void dispose() {
+    widget.navigationService.state.removeListener(_onNavStateChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }

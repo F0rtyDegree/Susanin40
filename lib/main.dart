@@ -451,6 +451,7 @@ class _MainScreenState extends State<MainScreen> {
     final announcer = TtsNavAnnouncer(
       messengerKey: widget.messengerKey,
       isTtsEnabled: () => settings.current.ttsEnabled,
+      isOverlayEnabled: () => settings.current.overlayBannerEnabled,
       log: _logService,
     );
     final navService = NavigationService(

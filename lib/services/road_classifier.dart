@@ -176,7 +176,14 @@ class RoadClassifier {
   /// Форматирует текст одиночного маневра или группы с префиксом дистанции (§4.2).
   static String formatGroupCommand(List<String> maneuverTexts, {int? distanceM}) {
     if (maneuverTexts.isEmpty) return '';
-    final String body = maneuverTexts.join(', затем ');
+    // Схлопываем подряд идущие дубли на сложных перекрёстках (например, «направо» + «направо»)
+    final List<String> deduplicated = <String>[maneuverTexts.first];
+    for (int i = 1; i < maneuverTexts.length; i++) {
+      if (maneuverTexts[i] != deduplicated.last) {
+        deduplicated.add(maneuverTexts[i]);
+      }
+    }
+    final String body = deduplicated.join(', затем ');
     if (distanceM != null) {
       return 'через $distanceM м $body';
     }

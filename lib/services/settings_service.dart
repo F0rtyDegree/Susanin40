@@ -32,6 +32,7 @@ class NavigationSettings {
   final bool debugGpxEnabled;
   final bool geomTurnsEnabled;
   final bool ttsEnabled;
+  final bool overlayBannerEnabled;
   final AppTheme theme;
 
   const NavigationSettings({
@@ -62,6 +63,7 @@ class NavigationSettings {
     this.debugGpxEnabled = false,
     this.geomTurnsEnabled = true,
     this.ttsEnabled = false,
+    this.overlayBannerEnabled = true,
     this.theme = AppTheme.white,
   });
 
@@ -96,6 +98,7 @@ class NavigationSettings {
     bool? debugGpxEnabled,
     bool? geomTurnsEnabled,
     bool? ttsEnabled,
+    bool? overlayBannerEnabled,
     AppTheme? theme,
   }) {
     return NavigationSettings(
@@ -130,6 +133,7 @@ class NavigationSettings {
       debugGpxEnabled: debugGpxEnabled ?? this.debugGpxEnabled,
       geomTurnsEnabled: geomTurnsEnabled ?? this.geomTurnsEnabled,
       ttsEnabled: ttsEnabled ?? this.ttsEnabled,
+      overlayBannerEnabled: overlayBannerEnabled ?? this.overlayBannerEnabled,
       theme: theme ?? this.theme,
     );
   }
@@ -204,6 +208,7 @@ class SettingsService {
   static const String _keyDebugGpxEnabled = 'debug_gpx_enabled';
   static const String _keyGeomTurnsEnabled = 'geom_turns_enabled';
   static const String _keyTtsEnabled = 'tts_enabled';
+  static const String _keyOverlayBannerEnabled = 'overlay_banner_enabled';
   static const String _keyTheme = 'app_theme';
   static const String _keyIsRecordingTrack = 'pref_is_recording_track';
 
@@ -282,6 +287,7 @@ class SettingsService {
     await _prefs.setBool(_keyDebugGpxEnabled, next.debugGpxEnabled);
     await _prefs.setBool(_keyGeomTurnsEnabled, next.geomTurnsEnabled);
     await _prefs.setBool(_keyTtsEnabled, next.ttsEnabled);
+    await _prefs.setBool(_keyOverlayBannerEnabled, next.overlayBannerEnabled);
     await _prefs.setString(_keyTheme, next.theme.name);
   }
 
@@ -322,6 +328,7 @@ class SettingsService {
       debugGpxEnabled: p.getBool(_keyDebugGpxEnabled) ?? false,
       geomTurnsEnabled: p.getBool(_keyGeomTurnsEnabled) ?? true,
       ttsEnabled: p.getBool(_keyTtsEnabled) ?? false,
+      overlayBannerEnabled: p.getBool(_keyOverlayBannerEnabled) ?? true,
       theme: theme,
     );
   }

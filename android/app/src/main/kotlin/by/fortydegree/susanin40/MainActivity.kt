@@ -1,16 +1,29 @@
 package by.fortydegree.susanin40
 
 import android.annotation.SuppressLint
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.WindowManager
+import android.widget.TextView
+import androidx.core.app.NotificationCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -24,6 +37,7 @@ class MainActivity : FlutterActivity() {
     private val eventChannelName = "by.fortydegree.susanin40/gps_stream"
     private val ttsChannelName = "by.fortydegree.susanin40/tts"
     private val incomingGpxChannelName = "by.fortydegree.susanin40/incoming_gpx"
+    private val overlayChannelName = "by.fortydegree.susanin40/overlay"
 
     private var locationManager: LocationManager? = null
     private var eventSink: EventChannel.EventSink? = null
@@ -32,6 +46,10 @@ class MainActivity : FlutterActivity() {
     private var ttsReady = false
     private var pendingGpxPath: String? = null
     private var incomingGpxChannel: MethodChannel? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var overlayView: TextView? = null
+    private var hideOverlayRunnable: Runnable? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -132,6 +150,149 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, overlayChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "canDrawOverlays" -> {
+                        val allowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            Settings.canDrawOverlays(this)
+                        } else {
+                            true
+                        }
+                        result.success(allowed)
+                    }
+                    "requestOverlayPermission" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName")
+                            )
+                            startActivity(intent)
+                        }
+                        result.success(null)
+                    }
+                    "showBanner" -> {
+                        val text = call.argument<String>("text") ?: ""
+                        if (text.isNotEmpty()) {
+                            showFloatingBanner(text)
+                        }
+                        result.success(null)
+                    }
+                    "hideBanner" -> {
+                        removeFloatingBanner()
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun showFloatingBanner(text: String) {
+        val canOverlay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Settings.canDrawOverlays(this)
+        } else {
+            true
+        }
+
+        if (!canOverlay) {
+            showHeadsUpNotification(text)
+            return
+        }
+
+        try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            removeFloatingBanner()
+
+            val density = resources.displayMetrics.density
+            val padH = (18 * density).toInt()
+            val padV = (12 * density).toInt()
+
+            val bg = GradientDrawable().apply {
+                setColor(Color.parseColor("#E61A1A1A"))
+                cornerRadius = 14 * density
+                setStroke((1.5f * density).toInt(), Color.parseColor("#FF42A5F5"))
+            }
+
+            val tv = TextView(applicationContext).apply {
+                this.text = text
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                setTypeface(Typeface.DEFAULT_BOLD)
+                gravity = Gravity.CENTER
+                setPadding(padH, padV, padH, padV)
+                background = bg
+            }
+
+            val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            }
+
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                layoutType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                y = (48 * density).toInt()
+            }
+
+            wm.addView(tv, params)
+            overlayView = tv
+
+            val runnable = Runnable { removeFloatingBanner() }
+            hideOverlayRunnable = runnable
+            mainHandler.postDelayed(runnable, 3500L)
+        } catch (_: Exception) {
+            showHeadsUpNotification(text)
+        }
+    }
+
+    private fun removeFloatingBanner() {
+        hideOverlayRunnable?.let { mainHandler.removeCallbacks(it) }
+        hideOverlayRunnable = null
+        overlayView?.let { view ->
+            try {
+                val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                wm.removeView(view)
+            } catch (_: Exception) {}
+        }
+        overlayView = null
+    }
+
+    private fun showHeadsUpNotification(text: String) {
+        val channelId = "susanin40_cue_heads_up"
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                channelId,
+                "Подсказки навигации",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                setSound(null, null)
+                enableVibration(false)
+            }
+            nm.createNotificationChannel(channel)
+        }
+
+        val notification = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(android.R.drawable.ic_dialog_map)
+            .setContentTitle("Susanin 40°")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setTimeoutAfter(4000L)
+            .build()
+
+        nm.notify(4002, notification)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
@@ -214,6 +375,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        removeFloatingBanner()
         stopNativeGps()
         tts?.stop()
         tts?.shutdown()
