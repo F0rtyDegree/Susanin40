@@ -337,5 +337,20 @@ void main() {
       expect(result.geomTurns, isEmpty);
       expect(result.anchors, isEmpty);
     });
+
+    test('распознаёт тупиковый разворот на 180° как команду «разворот»', () async {
+      final engine = const RouteMatcherEngine(InMemoryRoadNetworkRepository(<RawWayFragment>[]));
+      // Движение на север ~111 м до точки разворота и обратно на юг ~111 м
+      final route = <LatLong>[
+        LatLong(53.000, 28.000),
+        LatLong(53.001, 28.000),
+        LatLong(53.000, 28.000),
+      ];
+
+      final result = await engine.build(route: route);
+      expect(result.geomTurns.length, 1);
+      expect(result.geomTurns.first.text, 'разворот');
+      expect(result.anchors.single.isVoiced, isTrue);
+    });
   });
 }

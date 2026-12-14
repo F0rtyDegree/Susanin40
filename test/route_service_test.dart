@@ -73,7 +73,7 @@ void main() {
       ]);
     });
 
-    test('projectInWindow удерживает s на текущей ветке при близости возвратной ветки', () {
+    test('projectInWindow удерживает s на текущей ветке при близости возвратной ветки и учитывает курс', () {
       // Пользователь находится в начале маршрута (s ~ 111 м), но смещён ближе к возвратной ветке (s ~ 1236 м)
       final pos = LatLong(53.001, 28.00018);
 
@@ -82,6 +82,26 @@ void main() {
 
       final sticky = service.projectInWindow(pos, centerS: 100.0, windowHalfM: 500.0)!;
       expect(sticky.sOnRouteM, closeTo(111.0, 5.0));
+
+      // У самой вершины петли окно ±500 м захватывает обе ветки:
+      // при движении на север (courseDeg = 0°) выбирается прямая ветка (s < 666 м),
+      // а после разворота на юг (courseDeg = 180°) — встречная ветка (s > 681 м)
+      final nearApexPos = LatLong(53.005, 28.00018);
+      final goingNorth = service.projectInWindow(
+        nearApexPos,
+        centerS: 600.0,
+        windowHalfM: 500.0,
+        courseDeg: 0.0,
+      )!;
+      expect(goingNorth.sOnRouteM, lessThan(666.0));
+
+      final goingSouth = service.projectInWindow(
+        nearApexPos,
+        centerS: 600.0,
+        windowHalfM: 500.0,
+        courseDeg: 180.0,
+      )!;
+      expect(goingSouth.sOnRouteM, greaterThan(681.0));
     });
 
     test('projectCandidates находит два локальных минимума на параллельных ветках', () {

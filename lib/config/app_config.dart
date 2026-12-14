@@ -19,6 +19,7 @@ class AppConfig {
   static const double matchResampleM = 5.0;
   static const double straightDeg = 15.0;
   static const double sharpTurnDeg = 150.0;
+  static const double uTurnMinDeg = 165.0;
   static const double nodeToRouteMaxM = 10.0;
   static const double passSeparationM = 50.0;
   static const double armMergeDeg = 10.0;

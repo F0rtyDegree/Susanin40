@@ -12,6 +12,7 @@ import 'screens/navigation_screen.dart';
 import 'screens/settings_screen.dart';
 import 'services/foreground_nav_service.dart';
 import 'services/gps_manager.dart';
+import 'services/gpx_replay_service.dart';
 import 'services/log_service.dart';
 import 'services/map_service.dart';
 import 'services/nav_announcer.dart';
@@ -110,6 +111,8 @@ class _MainScreenState extends State<MainScreen> {
   String? _error;
   bool _loading = false;
   bool _startingNav = false;
+  bool _replaying = false;
+  String? _replayStatus;
   bool _appendPendingTrack = false;
   String? _mapCheckInfo;
   @override
@@ -483,11 +486,70 @@ class _MainScreenState extends State<MainScreen> {
     );
   }
 
+  Future<void> _runTrackReplay() async {
+    final settings = _settingsService;
+    final mapPath = _mapPath;
+    if (settings == null || mapPath == null || !_routeService.isLoaded) return;
+
+    final pick = await StoragePickerService.pickFile(
+      context: context,
+      title: 'Трек (.gpx) или Отмена — тест по маршруту',
+      allowedExtensions: const <String>['.gpx'],
+    );
+    if (!mounted) return;
+    if (pick.error != null) {
+      setState(() => _error = pick.error);
+      return;
+    }
+
+    setState(() {
+      _replaying = true;
+      _replayStatus = 'Запуск теста...';
+      _error = null;
+    });
+
+    try {
+      final summary = await GpxReplayService.runReplay(
+        recordedTrackGpxPath: pick.path,
+        routeService: _routeService,
+        mapLocalPath: mapPath,
+        settingsService: settings,
+        routeName: _trackName ?? 'route',
+        log: _logService,
+        onProgress: (msg) {
+          if (mounted) setState(() => _replayStatus = msg);
+        },
+      );
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 6),
+          content: Text(
+            'Тест завершён (${summary.inputPointsCount} т., команд: ${summary.announcedCount}, сходов: ${summary.offRouteCount}).\n'
+            'Сохранено: ${summary.savedGpxPath}',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = 'Ошибка теста по треку: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _replaying = false;
+          _replayStatus = null;
+        });
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final bool canStart =
         !_loading &&
         !_startingNav &&
+        !_replaying &&
         _mapPath != null &&
         _routeService.isLoaded;
     return Scaffold(
@@ -543,35 +605,63 @@ class _MainScreenState extends State<MainScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             ElevatedButton(
-              onPressed: _loading ? null : _pickGpx,
+              onPressed: (_loading || _replaying) ? null : _pickGpx,
               child: Text(
                 _loading ? 'Чтение маршрута...' : 'Выбрать маршрут (.gpx)',
               ),
             ),
             const SizedBox(height: 16),
-            if (_trackName != null)
-              Text(_trackName!)
-            else if (_gpxPath != null)
-              Text('Файл: $_gpxPath'),
-            const SizedBox(height: 8),
-            if (_pointCount != null) Text('Точек маршрута: $_pointCount'),
-            if (_distanceKm != null)
-              Text('Длина: ${_distanceKm!.toStringAsFixed(1)} км'),
-            if (_error != null)
+            if (_routeService.isLoaded)
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (_trackName != null)
+                          Text(_trackName!)
+                        else if (_gpxPath != null)
+                          Text('Файл: $_gpxPath'),
+                        const SizedBox(height: 8),
+                        if (_pointCount != null)
+                          Text('Точек маршрута: $_pointCount'),
+                        if (_distanceKm != null)
+                          Text('Длина: ${_distanceKm!.toStringAsFixed(1)} км'),
+                        if (_mapCheckInfo != null)
+                          Text(
+                            _mapCheckInfo!,
+                            style: TextStyle(
+                              color: _mapCheckInfo!.startsWith('Предупреждение')
+                                  ? Colors.deepOrange
+                                  : Colors.green,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  OutlinedButton(
+                    onPressed: canStart ? _runTrackReplay : null,
+                    child: Text(_replaying ? 'Тест...' : 'Тест'),
+                  ),
+                ],
+              ),
+            if (_replayStatus != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _replayStatus!,
+                style: const TextStyle(color: Colors.blue),
+              ),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: 8),
               Text(
                 'Ошибка: $_error',
                 style: const TextStyle(color: Colors.red),
               ),
-            if (_mapCheckInfo != null)
-              Text(
-                _mapCheckInfo!,
-                style: TextStyle(
-                  color: _mapCheckInfo!.startsWith('Предупреждение')
-                      ? Colors.deepOrange
-                      : Colors.green,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
+            ],
             const Spacer(),
             if (_mapPath == null)
               const Padding(

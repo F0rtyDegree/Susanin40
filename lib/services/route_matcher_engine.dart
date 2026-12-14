@@ -133,15 +133,21 @@ class RouteMatcherEngine {
       if (suppressedByJunction) continue;
 
       final double absA = bend.angleDeg.abs();
-      final String sharp = absA > AppConfig.sharpTurnDeg ? 'резко ' : '';
-      final String dir = bend.angleDeg < 0 ? 'налево' : 'направо';
+      final String text;
+      if (absA >= AppConfig.uTurnMinDeg) {
+        text = 'разворот';
+      } else {
+        final String sharp = absA > AppConfig.sharpTurnDeg ? 'резко ' : '';
+        final String dir = bend.angleDeg < 0 ? 'налево' : 'направо';
+        text = '$sharp$dir';
+      }
 
       result.add(
         GeomTurn(
           index: result.length,
           sOnRouteM: bend.s,
           angleDeg: bend.angleDeg,
-          text: '$sharp$dir',
+          text: text,
         ),
       );
     }

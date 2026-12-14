@@ -43,11 +43,12 @@ class RouteService {
     return _projectInSegmentRange(point, 0, _points.length - 2);
   }
 
-  /// Липкая проекция в окне [centerS - windowHalfM, centerS + windowHalfM] (§4.3).
+  /// Липкая проекция в окне [centerS - windowHalfM, centerS + windowHalfM] с учётом курса (§4.3).
   ProjectionResult? projectInWindow(
     LatLong point, {
     required double centerS,
     required double windowHalfM,
+    double? courseDeg,
   }) {
     if (!_loaded) return null;
 
@@ -70,7 +71,12 @@ class RouteService {
       return projectOnRoute(point);
     }
 
-    return _projectInSegmentRange(point, startSeg, endSeg);
+    return _projectInSegmentRange(
+      point,
+      startSeg,
+      endSeg,
+      courseDeg: courseDeg,
+    );
   }
 
   /// Возвращает локальные минимумы расстояния до маршрута, отсортированные по дистанции (§4.3).
@@ -117,15 +123,28 @@ class RouteService {
   ProjectionResult? _projectInSegmentRange(
     LatLong point,
     int firstSegment,
-    int lastSegment,
-  ) {
+    int lastSegment, {
+    double? courseDeg,
+  }) {
+    double bestScore = double.infinity;
     double bestDist = double.infinity;
     int bestSegment = -1;
     LatLong? bestProjection;
 
     for (int i = firstSegment; i <= lastSegment; i++) {
       final proj = projectPointOnSegment(point, _points[i], _points[i + 1]);
-      if (proj.distanceM < bestDist) {
+      double penalty = 0.0;
+      if (courseDeg != null) {
+        final segBearing = bearingDeg(_points[i], _points[i + 1]);
+        final diff = normalizeAngle(segBearing - courseDeg).abs();
+        // Штрафуем встречную ветку петли, чтобы не перепрыгнуть на неё до разворота
+        if (diff > 110.0) {
+          penalty = 60.0;
+        }
+      }
+      final score = proj.distanceM + penalty;
+      if (score < bestScore) {
+        bestScore = score;
         bestDist = proj.distanceM;
         bestSegment = i;
         bestProjection = proj.point;

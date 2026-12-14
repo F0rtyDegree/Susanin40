@@ -220,12 +220,19 @@ class GpsManager {
     );
 
     if (newFix == null) {
+      _log?.warn(
+        'GPS tick #$_tickCounter: пустой тик (rawFix == null), окно=${_validityWindow.length}/${_settings.gpsValidCount}',
+      );
       return null;
     }
 
     // Проверка свежести самого нового фикса
-    if (nowUtc.difference(newFix.timestampUtc).inSeconds > maxAgeSec) {
-      _log?.debug('GPS фикс отброшен как устаревший (${newFix.timestampUtc.toIso8601String()})');
+    final int ageSec = nowUtc.difference(newFix.timestampUtc).inSeconds;
+    if (ageSec > maxAgeSec) {
+      _log?.warn(
+        'GPS tick #$_tickCounter: фикс отброшен как устаревший (age=${ageSec}s > ${maxAgeSec}s, '
+        'fixTs=${newFix.timestampUtc.toIso8601String()}, now=${nowUtc.toIso8601String()}, acc=${newFix.accuracyM.toStringAsFixed(1)}m)',
+      );
       return null;
     }
 
@@ -259,6 +266,9 @@ class GpsManager {
         _validityWindow[i].latLong,
       );
       if (d > _settings.gpsValidRadiusM) {
+        _log?.warn(
+          'GPS tick #$_tickCounter: разрыв в окне W[$i]: d=${d.toStringAsFixed(1)}м > ${_settings.gpsValidRadiusM}м',
+        );
         return null;
       }
     }

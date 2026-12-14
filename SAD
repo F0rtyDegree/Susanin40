@@ -406,7 +406,10 @@ compareRoad(a, b):
 | Ядро навигации (16 шагов) | `models/navigation_state.dart`, `services/navigation_service.dart` | **Готово** (коридор, группы 70/30 м, гейт финиша, потеря GPS, публикация `NavigationState`) |
 | Foreground-сервис и разрешения | `services/foreground_nav_service.dart`, `AndroidManifest.xml` | **Готово** (`flutter_foreground_task` с `wakeLock`, локация и уведомления) |
 | Экран навигации и старт | `screens/navigation_screen.dart`, `main.dart` | **Готово** (4 фазы, отладочный журнал, диалог выхода с экспортом GPX + POI, recovery трека, проверка покрытия) |
-| Настройки и TTS | `screens/settings_screen.dart`, `services/nav_announcer.dart`, `MainActivity.kt` | **Готово** (все 22 параметра с валидацией, индикатор прочитанной карты, нативный Android TTS за флагом) |
+| Настройки, TTS и оверлей | `screens/settings_screen.dart`, `services/nav_announcer.dart`, `MainActivity.kt` | **Готово** (все 23 параметра с валидацией, индикатор прочитанной карты, нативный Android TTS, плавающий оверлей поверх окон) |
+| Единый выбор файлов и папок | `services/storage_picker_service.dart` | **Готово** (выбор `.map`, `.gpx` и каталога экспорта треков) |
+| Симулятор и тест по треку | `services/gpx_replay_service.dart`, `main.dart` | **Готово** (кнопка «Тест» на главном экране: прогон по реальному `.gpx` треку или идеальный синтетический тест по самому маршруту) |
+| Приём GPX извне | `AndroidManifest.xml`, `MainActivity.kt`, `main.dart` | **Готово** (обработка `ACTION_VIEW` и `ACTION_SEND` для `.gpx` из других приложений) |
 | Справка и журнал | `screens/help_screen.dart`, `screens/log_screen.dart` | **Готово** (конвенция нумерации, просмотр/копирование/очистка логов) |
 | Информация | `screens/info_screen.dart` | **Готово** |
 | Справка | `screens/help_screen.dart` | **Не реализовано** |
@@ -610,7 +613,7 @@ class MatchResult {
 ### P2 — удобство
 
 - [x] **T11.** «Карта прочитана: `<имя>`» в `SettingsScreen`.
-- [ ] **T12.** UI выбора `export_dir` (SAF) + статус доступа (сейчас используется прямой экспорт в `/storage/emulated/0/Download/Susanin40/` с fallback во внутренний `exports/`).
+- [x] **T12.** UI выбора каталога экспорта треков (`export_dir` через `StoragePickerService`) + прямой экспорт в выбранный каталог.
 - [x] **T13.** `HelpScreen` — полное содержимое, объяснение конвенции нумерации («от назад к прямо», крутой = первый) и отличия геометрических предупреждений.
 - [x] **T14.** Валидация GPX (`<trkpt>`/`<rtept>`, русские сообщения) и предстартовое предупреждение о проценте покрытия маршрута картой (`_checkRouteCoverage`).
 - [x] **T15.** `LogScreen` (`lib/screens/log_screen.dart`) — просмотр файлов логов, копирование, очистка.
@@ -621,7 +624,7 @@ class MatchResult {
 - [x] **T18 (база).** Константы `AppConfig` / `MapConfig` вынесены в `lib/config/app_config.dart`.
 - [x] **T19 (часть для матчера).** `MapsforgeRoadNetworkRepository`: LRU-кэш тайлов (64) и `tilesForPolyline` с буфером 50 м.
 - [x] **T20 (база).** Удалены `findTurnsInWindow`/`RouteTurn`, обновлены тесты `route_service_test`.
-**T21.** Полный TTS — очередь, приоритеты, `setAudioAttributesForNavigation`, переключение по `AppLifecycleState`, **предупреждения, масштабируемые скоростью** (v × секунды упреждения вместо фиксированных 70/30 для вело), тест на выключенном экране.
+- [x] **T21 (база).** Масштабирование дистанции первого предупреждения скоростью движения (`speedScalingEnabled`, потолок 150 м), расширенный коридор (45 м) и учёт курса в липкой проекции на петлях «туда-обратно», распознавание разворота на 180°.
 **T22.** Хранилище — остаточная полировка SAF UX, опциональный All-files режим, SAF для импорта.
 **T23.** Будущее — «маршрут в неизвестность», голосовой ввод, KML/GeoJSON, статистика, Android 13+ полировка, миграция навигации в service-изолят, percentile вместо max в матчинге, постоянный кэш матчинга. *(Исключение «поворот на стыке» из исходной версии удалено — покрыто T24.)*
 

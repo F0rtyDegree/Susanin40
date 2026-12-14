@@ -229,7 +229,9 @@ class NavigationService {
         globalProj.projectedLat,
         globalProj.projectedLon,
       );
-      final bool startedOnRoute = _distanceToRouteM <= _cfg.corridorM;
+      final double effectiveCorridorM =
+          _cfg.speedScalingEnabled ? max(_cfg.corridorM, 45.0) : _cfg.corridorM;
+      final bool startedOnRoute = _distanceToRouteM <= effectiveCorridorM;
       _onRouteStable = startedOnRoute;
       _corridorDebounceCounter = 0;
       _passedPoints = _countPassedPoints(_currentSOnRouteM);
@@ -281,12 +283,16 @@ class NavigationService {
       _publishState();
       return;
     }
+    final double effectiveCorridorM =
+        _cfg.speedScalingEnabled ? max(_cfg.corridorM, 45.0) : _cfg.corridorM;
+
     double sForFinish;
     if (_onRouteStable == true) {
       final stickyProj = routeService.projectInWindow(
         fix.latLong,
         centerS: _lastSOnRouteM ?? _currentSOnRouteM,
         windowHalfM: _cfg.projectionWindowM,
+        courseDeg: tick.courseDeg,
       )!;
       _currentSOnRouteM = stickyProj.sOnRouteM;
       _lastSOnRouteM = _currentSOnRouteM;
@@ -306,8 +312,8 @@ class NavigationService {
     }
     final bool prevStable = _onRouteStable ?? true;
     final bool candidateOnRoute = prevStable
-        ? (_distanceToRouteM <= _cfg.corridorM)
-        : (_distanceToRouteM <= _cfg.corridorEnterRatio * _cfg.corridorM);
+        ? (_distanceToRouteM <= effectiveCorridorM)
+        : (_distanceToRouteM <= _cfg.corridorEnterRatio * effectiveCorridorM);
     bool newStable = prevStable;
     if (candidateOnRoute != prevStable) {
       _corridorDebounceCounter++;
@@ -553,6 +559,13 @@ class NavigationService {
         ApproachStage.approach30,
       );
       _announcedKeys.addAll(currentGroup.members);
+      // Помечаем пройденными все сопутствующие якоря (узловые/геометрические дубли) в 25 м
+      for (final a in match.anchors) {
+        if ((a.sOnRouteM - currentGroup.anchorSOnRouteM).abs() <=
+            AppConfig.geomTurnDedupM) {
+          _announcedKeys.add((a.kind, a.index, a.passIndex));
+        }
+      }
       _lastGroupAnchorM = currentGroup.anchorSOnRouteM;
       _activeGroup = null;
       log?.info(
@@ -662,6 +675,11 @@ class NavigationService {
           !_gpsLostAnnounced &&
           _gpsLostCounter >= _cfg.gpsLostIntervals) {
         _gpsLostAnnounced = true;
+        log?.warn(
+          'Сработало «нет сигнала GPS» на tick #$tickIndex '
+          '(lostCounter=$_gpsLostCounter, s=${_currentSOnRouteM.toStringAsFixed(0)}м, '
+          'всего точек в треке=${trackRecorder.pointCount})',
+        );
         out.add(
           NavEvent(
             type: NavEventType.gpsLost,

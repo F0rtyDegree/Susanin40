@@ -144,6 +144,9 @@ void main() {
       await nav.dispose();
     });
     test('старт вне коридора и «рядом другая ветка» из очереди на следующем тике', () async {
+      await settingsService.update(
+        settingsService.current.copyWith(speedScalingEnabled: false),
+      );
       // П-образный маршрут с разносом ветвей ~80 м и длиной > 1200 м
       final route = <LatLong>[
         LatLong(53.0000, 28.0000),
@@ -271,6 +274,116 @@ void main() {
       expect(announcer.events.length, 2);
       expect(announcer.events.last.type, NavEventType.gpsOk);
       expect(announcer.events.last.text, 'GPS активен');
+
+      await nav.dispose();
+    });
+
+    test('проезд по дублёру в 38 м от оси при speedScalingEnabled не вызывает ложный уход с маршрута', () async {
+      // Прямой маршрут на север ~444 м, затем поворот направо
+      final route = <LatLong>[
+        LatLong(53.0000, 28.0000),
+        LatLong(53.0040, 28.0000),
+        LatLong(53.0040, 28.0030),
+      ];
+      routeService.load(route);
+
+      final nav = NavigationService(
+        routeService: routeService,
+        mapMatcher: const RouteMapMatcher(),
+        testEngine: const RouteMatcherEngine(InMemoryRoadNetworkRepository(<RawWayFragment>[])),
+        gpsManager: gpsManager,
+        announcer: announcer,
+        trackRecorder: trackRecorder,
+        settingsService: settingsService,
+      );
+
+      await nav.start(mapLocalPath: '/unused.map', useInternalGpsTimer: false);
+      await Future<void>.delayed(Duration.zero);
+
+      // Смещение 0.00057° долготы на широте 53° ≈ 38 м восточнее оси (между 30 и 45 м)
+      await pushTick(53.00100, 28.00057);
+      await pushTick(53.00110, 28.00057);
+      await pushTick(53.00120, 28.00057);
+      await pushTick(53.00130, 28.00057);
+
+      expect(nav.currentState?.onRoute, isTrue);
+      expect(
+        announcer.events.any((e) => e.type == NavEventType.offRouteExit),
+        isFalse,
+      );
+
+      await nav.dispose();
+    });
+
+    test('проход якоря гасит сопутствующие дубли в радиусе 25 м без повторной озвучки вдогонку', () async {
+      // Два поворота на перекрёстке на расстоянии ~35 м (> groupRadiusM=30 м, но после прохода первого
+      // второй находится в 15 м < 25 м если якоря сближены; проверяем дублирующий якорь в 15 м)
+      // Делаем groupRadiusM = 5 м, чтобы два якоря на расстоянии 15 м не объединялись в группу,
+      // но второй гасился при проходе первого в радиусе geomTurnDedupM (25 м)
+      await settingsService.update(
+        settingsService.current.copyWith(groupRadiusM: 5.0),
+      );
+
+      final route = <LatLong>[
+        LatLong(53.0000, 28.0000),
+        LatLong(53.0018, 28.0000), // узел s ~ 200 м
+        LatLong(53.0018, 28.00022), // излом через ~15 м (s ~ 215 м)
+        LatLong(53.0030, 28.00022),
+      ];
+      routeService.load(route);
+
+      final fragments = <RawWayFragment>[
+        RawWayFragment.fromLatLongs(
+          fragmentId: 1,
+          points: <LatLong>[
+            LatLong(53.0000, 28.0000),
+            LatLong(53.0018, 28.0000),
+            LatLong(53.0030, 28.0000),
+          ],
+          highway: 'track',
+        ),
+        RawWayFragment.fromLatLongs(
+          fragmentId: 2,
+          points: <LatLong>[
+            LatLong(53.0018, 28.0000),
+            LatLong(53.0018, 28.0020),
+          ],
+          highway: 'track',
+        ),
+      ];
+
+      final nav = NavigationService(
+        routeService: routeService,
+        mapMatcher: const RouteMapMatcher(),
+        testEngine: RouteMatcherEngine(InMemoryRoadNetworkRepository(fragments)),
+        gpsManager: gpsManager,
+        announcer: announcer,
+        trackRecorder: trackRecorder,
+        settingsService: settingsService,
+      );
+
+      await nav.start(mapLocalPath: '/unused.map', useInternalGpsTimer: false);
+      await Future<void>.delayed(Duration.zero);
+
+      // Старт и проход первого якоря (s = 200 м)
+      await pushTick(53.00000, 28.00000);
+      await pushTick(53.00002, 28.00000);
+      await pushTick(53.00004, 28.00000);
+
+      // Подходим и проходим узел s = 200 м
+      await pushTick(53.00165, 28.00000);
+      await pushTick(53.00175, 28.00000);
+      await pushTick(53.00180, 28.00005); // s > 200 м -> первый якорь пройден, второй (s=215 м) погашен
+
+      final countAfterPass = announcer.events.length;
+
+      // Едем дальше мимо второго якоря (s = 215 м -> s = 330 м)
+      await pushTick(53.00180, 28.00022);
+      await pushTick(53.00220, 28.00022);
+      await pushTick(53.00260, 28.00022);
+
+      // Новых событий для погашенного дубля не возникло
+      expect(announcer.events.length, countAfterPass);
 
       await nav.dispose();
     });
