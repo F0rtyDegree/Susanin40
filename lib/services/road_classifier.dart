@@ -91,8 +91,7 @@ class RoadClassifier {
     required int wayOutWayId,
     required List<int> branchArmIndices,
   }) {
-    // Отбрасываем, если маршрут не меняет логический way или нет ответвлений (§4.2)
-    if (wayInWayId == wayOutWayId || branchArmIndices.isEmpty) {
+    if (branchArmIndices.isEmpty) {
       return const PassManeuverResult(isManeuver: false, text: '');
     }
 
@@ -104,6 +103,22 @@ class RoadClassifier {
     final double outRelAngle = normalizeAngle(wayOutArm.azimuthDeg - entryHeadingDeg);
     final double absOutAngle = outRelAngle.abs();
 
+    // Отбрасываем sameWay только при движении прямо (<= 15°); если в узле с развилкой way поворачивает — озвучиваем
+    if (wayInWayId == wayOutWayId && absOutAngle <= AppConfig.straightDeg) {
+      return const PassManeuverResult(isManeuver: false, text: '');
+    }
+
+    // Если маршрут идёт по дороге своего класса (wayIn.level == wayOut.level),
+    // а все примыкающие ответвления строго хуже по классу — это изгиб главной дороги, молчим.
+    if (wayInArm.level == wayOutArm.level) {
+      final bool allBranchesWorse = branchArmIndices.every(
+        (idx) => arms[idx].level.index > wayInArm.level.index,
+      );
+      if (allBranchesWorse) {
+        return const PassManeuverResult(isManeuver: false, text: '');
+      }
+    }
+
     // Проверка «прямо на равнозначном перекрёстке» (§4.2)
     if (absOutAngle <= AppConfig.straightDeg) {
       final bool allEqualLevel = arms.every((arm) => arm.level == wayInArm.level);
@@ -112,46 +127,11 @@ class RoadClassifier {
       }
     }
 
-    // Приоритет 1: «Налево» / «Направо» (|угол| > 15°)
+    // Приоритет 1: «Налево 1..5» / «Направо 1..5» / «Назад» (|угол| > 15°)
     if (absOutAngle > AppConfig.straightDeg) {
-      final bool isLeft = outRelAngle < 0; // [-180, -15) -> левая сторона
-      final List<_SideArm> sideArms = <_SideArm>[];
-
-      for (int i = 0; i < arms.length; i++) {
-        if (i == wayInArmIndex) continue; // wayIn не участвует в нумерации (§4.2)
-        final double rel = normalizeAngle(arms[i].azimuthDeg - entryHeadingDeg);
-        if (rel.abs() <= AppConfig.straightDeg) continue; // «прямо» не участвует
-
-        if (isLeft && rel < -AppConfig.straightDeg) {
-          sideArms.add(_SideArm(armIndex: i, relAngle: rel, wayId: arms[i].wayId));
-        } else if (!isLeft && rel > AppConfig.straightDeg) {
-          sideArms.add(_SideArm(armIndex: i, relAngle: rel, wayId: arms[i].wayId));
-        }
-      }
-
-      // Счёт от «назад» к «прямо» (§4.2):
-      // левая: по возрастанию a от -180° (индекс 1) к -15°
-      // правая: по убыванию a от +180° (индекс 1) к +15°
-      sideArms.sort((a, b) {
-        final int cmpAngle = isLeft
-            ? a.relAngle.compareTo(b.relAngle)
-            : b.relAngle.compareTo(a.relAngle);
-        if (cmpAngle != 0) return cmpAngle;
-        return a.wayId.compareTo(b.wayId);
-      });
-
-      final int positionIndex = sideArms.indexWhere((s) => s.armIndex == wayOutArmIndex);
-      final int turnNumber = positionIndex >= 0 ? positionIndex + 1 : 1;
-
-      final String sharpPrefix = absOutAngle > AppConfig.sharpTurnDeg ? 'резко ' : '';
-      final String directionWord = isLeft ? 'налево' : 'направо';
-      final String numberSuffix = sideArms.length >= 2
-          ? ' ${_ordinalTurnPhrase(turnNumber)}'
-          : '';
-
       return PassManeuverResult(
         isManeuver: true,
-        text: '$sharpPrefix$directionWord$numberSuffix',
+        text: formatClockDirection(outRelAngle),
       );
     }
 
@@ -173,49 +153,127 @@ class RoadClassifier {
     return const PassManeuverResult(isManeuver: true, text: '');
   }
 
-  /// Форматирует текст одиночного маневра или группы с префиксом дистанции (§4.2).
-  static String formatGroupCommand(List<String> maneuverTexts, {int? distanceM}) {
+  /// Переводит относительный угол [-180, 180) в команду симметричного циферблата 1..5 / назад (§4.2).
+  static String formatClockDirection(double relAngleDeg) {
+    final double absA = relAngleDeg.abs();
+    if (absA <= AppConfig.straightDeg) return 'прямо';
+    if (absA > AppConfig.uTurnMinDeg) return 'назад';
+
+    final String side = relAngleDeg < 0 ? 'налево' : 'направо';
+    final int hour;
+    if (absA <= 45.0) {
+      hour = 1;
+    } else if (absA <= 75.0) {
+      hour = 2;
+    } else if (absA <= 105.0) {
+      hour = 3;
+    } else if (absA <= 135.0) {
+      hour = 4;
+    } else {
+      hour = 5;
+    }
+    return '$side $hour';
+  }
+
+  /// Форматирует текст одиночного маневра или группы с компактным числовым префиксом дистанции (§4.2).
+  /// Если второй узел из двух однонаправленных в группе (<= [AppConfig.groupRadiusM]) помечен как
+  /// топологическое вливание/съезд ([maneuverCanMergeWithPrev] == true, без смены класса дороги),
+  /// они объединяются в один поворот по общему направлению (вход первого -> выход второго).
+  static String formatGroupCommand(
+    List<String> maneuverTexts, {
+    int? distanceM,
+    double maxMergeGapM = 30.0,
+    List<double?>? maneuverAnglesDeg,
+    List<double>? maneuverDistancesM,
+    List<bool>? maneuverCanMergeWithPrev,
+    List<double?>? maneuverEntryHeadingsDeg,
+    List<double?>? maneuverOutAzimuthsDeg,
+  }) {
     if (maneuverTexts.isEmpty) return '';
-    // Схлопываем подряд идущие дубли на сложных перекрёстках (например, «направо» + «направо»)
-    final List<String> deduplicated = <String>[maneuverTexts.first];
-    for (int i = 1; i < maneuverTexts.length; i++) {
-      if (maneuverTexts[i] != deduplicated.last) {
-        deduplicated.add(maneuverTexts[i]);
+
+    final List<String> mergedTexts = <String>[];
+    final List<double?> mergedAngles = <double?>[];
+    final List<double> mergedS = <double>[];
+    final List<double?> mergedEntryHeadings = <double?>[];
+
+    for (int i = 0; i < maneuverTexts.length; i++) {
+      final String currText = maneuverTexts[i];
+      final double? currAngle =
+          (maneuverAnglesDeg != null && i < maneuverAnglesDeg.length)
+              ? maneuverAnglesDeg[i]
+              : null;
+      final double currS =
+          (maneuverDistancesM != null && i < maneuverDistancesM.length)
+              ? maneuverDistancesM[i]
+              : 0.0;
+      final bool canMerge =
+          (maneuverCanMergeWithPrev != null &&
+                  i < maneuverCanMergeWithPrev.length)
+              ? maneuverCanMergeWithPrev[i]
+              : false;
+      final double? currEntry =
+          (maneuverEntryHeadingsDeg != null &&
+                  i < maneuverEntryHeadingsDeg.length)
+              ? maneuverEntryHeadingsDeg[i]
+              : null;
+      final double? currOut =
+          (maneuverOutAzimuthsDeg != null &&
+                  i < maneuverOutAzimuthsDeg.length)
+              ? maneuverOutAzimuthsDeg[i]
+              : null;
+
+      if (mergedTexts.isEmpty) {
+        mergedTexts.add(currText);
+        mergedAngles.add(currAngle);
+        mergedS.add(currS);
+        mergedEntryHeadings.add(currEntry);
+        continue;
+      }
+
+      final String prevText = mergedTexts.last;
+      final double? prevAngle = mergedAngles.last;
+      final double? prevEntry = mergedEntryHeadings.last;
+      final double gapM =
+          (maneuverDistancesM != null) ? (currS - mergedS.last).abs() : 0.0;
+
+      final bool bothLeft =
+          prevText.startsWith('налево ') && currText.startsWith('налево ');
+      final bool bothRight =
+          prevText.startsWith('направо ') && currText.startsWith('направо ');
+
+      if ((bothLeft || bothRight) &&
+          canMerge &&
+          gapM <= maxMergeGapM) {
+        final double? combinedAngle;
+        if (prevEntry != null && currOut != null) {
+          combinedAngle = normalizeAngle(currOut - prevEntry);
+        } else if (prevAngle != null && currAngle != null) {
+          combinedAngle = (prevAngle + currAngle).clamp(-180.0, 180.0);
+        } else {
+          combinedAngle = null;
+        }
+
+        if (combinedAngle != null) {
+          mergedTexts[mergedTexts.length - 1] =
+              formatClockDirection(combinedAngle);
+          mergedAngles[mergedAngles.length - 1] = combinedAngle;
+          mergedS[mergedS.length - 1] = currS;
+          continue;
+        }
+      }
+
+      if (currText != prevText) {
+        mergedTexts.add(currText);
+        mergedAngles.add(currAngle);
+        mergedS.add(currS);
+        mergedEntryHeadings.add(currEntry);
       }
     }
-    final String body = deduplicated.join(', затем ');
+
+    final String body = mergedTexts.join(', затем ');
     if (distanceM != null) {
-      return 'через $distanceM м $body';
+      return '$distanceM $body';
     }
     return body;
   }
-
-  static String _ordinalTurnPhrase(int number) {
-    switch (number) {
-      case 1:
-        return 'первый поворот';
-      case 2:
-        return 'второй поворот';
-      case 3:
-        return 'третий поворот';
-      case 4:
-        return 'четвёртый поворот';
-      case 5:
-        return 'пятый поворот';
-      default:
-        return '$number-й поворот';
-    }
-  }
-}
-
-class _SideArm {
-  final int armIndex;
-  final double relAngle;
-  final int wayId;
-
-  const _SideArm({
-    required this.armIndex,
-    required this.relAngle,
-    required this.wayId,
-  });
 }

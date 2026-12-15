@@ -125,7 +125,7 @@ void main() {
       await pushTick(53.00126, 28.00000);
       expect(announcer.events.length, 1);
       expect(announcer.events.last.stage, ApproachStage.approach70);
-      expect(announcer.events.last.text, 'через 70 м направо');
+      expect(announcer.events.last.text, '70 направо 3');
 
       // Подход на ~20 м до узла (lat=53.00162 -> до узла ~20 м)
       await pushTick(53.00160, 28.00000);
@@ -133,7 +133,7 @@ void main() {
       await pushTick(53.00162, 28.00000);
       expect(announcer.events.length, 2);
       expect(announcer.events.last.stage, ApproachStage.approach30);
-      expect(announcer.events.last.text, 'направо');
+      expect(announcer.events.last.text, 'направо 3');
 
       // Проходим узел и едем дальше на восток -> повторных срабатываний нет
       await pushTick(53.00180, 28.00010);
@@ -384,6 +384,19 @@ void main() {
 
       // Новых событий для погашенного дубля не возникло
       expect(announcer.events.length, countAfterPass);
+
+      // Проезжаем вперёд > 250 м (срабатывает сброс _announcedKeys по resetAheadM = 200 м),
+      // после остановки пройденные якоря не должны попасть в [MISSED_ANCHOR]
+      await pushTick(53.00450, 28.00022);
+      await pushTick(53.00460, 28.00022);
+      await nav.stopAndSave();
+
+      final gpxPath = await trackRecorder.exportToGpx(
+        routeName: 'missed_check',
+        exporter: DirectoryExportWriter(tempDir.path),
+      );
+      final gpxText = await File(gpxPath).readAsString();
+      expect(gpxText, isNot(contains('[MISSED_ANCHOR]')));
 
       await nav.dispose();
     });

@@ -57,13 +57,13 @@ void main() {
       level: RoadLevel.l5,
     );
 
-    test('нумерация справа от «назад к прямо» (+120° = первый, +45° = второй)', () {
+    test('симметричный циферблат справа (+120° = направо 4, +45° = направо 1)', () {
       final arms = <MapBranch>[
         wayIn,
         const MapBranch(
           wayId: 2,
           memberWayIds: <int>[2],
-          azimuthDeg: 120.0, // от «назад» первый
+          azimuthDeg: 120.0,
           highway: 'track',
           surface: null,
           level: RoadLevel.l5,
@@ -71,7 +71,7 @@ void main() {
         const MapBranch(
           wayId: 3,
           memberWayIds: <int>[3],
-          azimuthDeg: 45.0, // ближе к «прямо» -> второй
+          azimuthDeg: 45.0,
           highway: 'track',
           surface: null,
           level: RoadLevel.l5,
@@ -87,7 +87,7 @@ void main() {
         branchArmIndices: const <int>[2],
       );
       expect(resFirst.isManeuver, isTrue);
-      expect(resFirst.text, 'направо первый поворот');
+      expect(resFirst.text, 'направо 4');
 
       final resSecond = RoadClassifier.evaluatePass(
         arms: arms,
@@ -98,16 +98,16 @@ void main() {
         branchArmIndices: const <int>[1],
       );
       expect(resSecond.isManeuver, isTrue);
-      expect(resSecond.text, 'направо второй поворот');
+      expect(resSecond.text, 'направо 1');
     });
 
-    test('нумерация слева и модификатор «резко» (|a| > 150°)', () {
+    test('симметричный циферблат слева и разворот (|a| > 165° -> назад)', () {
       final arms = <MapBranch>[
         wayIn,
         const MapBranch(
           wayId: 2,
           memberWayIds: <int>[2],
-          azimuthDeg: 200.0, // relAngle = -160° -> резко налево первый
+          azimuthDeg: 200.0, // relAngle = -160° -> налево 5
           highway: 'track',
           surface: null,
           level: RoadLevel.l5,
@@ -115,14 +115,14 @@ void main() {
         const MapBranch(
           wayId: 3,
           memberWayIds: <int>[3],
-          azimuthDeg: 280.0, // relAngle = -80° -> налево второй
+          azimuthDeg: 280.0, // relAngle = -80° -> налево 3
           highway: 'track',
           surface: null,
           level: RoadLevel.l5,
         ),
       ];
 
-      final resSharp = RoadClassifier.evaluatePass(
+      final resHour5 = RoadClassifier.evaluatePass(
         arms: arms,
         wayInArmIndex: 0,
         wayOutArmIndex: 1,
@@ -130,9 +130,9 @@ void main() {
         wayOutWayId: 2,
         branchArmIndices: const <int>[2],
       );
-      expect(resSharp.text, 'резко налево первый поворот');
+      expect(resHour5.text, 'налево 5');
 
-      final resSecond = RoadClassifier.evaluatePass(
+      final resHour3 = RoadClassifier.evaluatePass(
         arms: arms,
         wayInArmIndex: 0,
         wayOutArmIndex: 2,
@@ -140,10 +140,12 @@ void main() {
         wayOutWayId: 3,
         branchArmIndices: const <int>[1],
       );
-      expect(resSecond.text, 'налево второй поворот');
+      expect(resHour3.text, 'налево 3');
+      expect(RoadClassifier.formatClockDirection(180.0), 'назад');
+      expect(RoadClassifier.formatClockDirection(-170.0), 'назад');
     });
 
-    test('граничный угол ±15° считается «прямо» и не участвует в нумерации сторон', () {
+    test('граничный угол ±15° считается «прямо», +90° — «направо 3»', () {
       final arms = <MapBranch>[
         wayIn,
         const MapBranch(
@@ -157,7 +159,7 @@ void main() {
         const MapBranch(
           wayId: 3,
           memberWayIds: <int>[3],
-          azimuthDeg: 90.0, // единственное направление справа
+          azimuthDeg: 90.0,
           highway: 'track',
           surface: null,
           level: RoadLevel.l5,
@@ -172,8 +174,47 @@ void main() {
         wayOutWayId: 3,
         branchArmIndices: const <int>[1],
       );
-      // Так как +15° ушло в сектор «прямо», справа только 1 поворот -> без номера
-      expect(resRight.text, 'направо');
+      expect(resRight.text, 'направо 3');
+    });
+
+    test('изгиб главной дороги с примыканием дороги худшего класса отбрасывается (молчим)', () {
+      final arms = <MapBranch>[
+        const MapBranch(
+          wayId: 1,
+          memberWayIds: <int>[1],
+          azimuthDeg: 180.0,
+          highway: 'tertiary',
+          surface: null,
+          level: RoadLevel.l3,
+        ),
+        const MapBranch(
+          wayId: 2,
+          memberWayIds: <int>[2],
+          azimuthDeg: 290.0, // изгиб главной дороги налево на 70°
+          highway: 'tertiary',
+          surface: null,
+          level: RoadLevel.l3,
+        ),
+        const MapBranch(
+          wayId: 3,
+          memberWayIds: <int>[3],
+          azimuthDeg: 45.0, // примыкание тропы худшего класса (L6)
+          highway: 'path',
+          surface: null,
+          level: RoadLevel.l6,
+        ),
+      ];
+
+      final res = RoadClassifier.evaluatePass(
+        arms: arms,
+        wayInArmIndex: 0,
+        wayOutArmIndex: 1,
+        wayInWayId: 1,
+        wayOutWayId: 2,
+        branchArmIndices: const <int>[2],
+      );
+      expect(res.isManeuver, isFalse);
+      expect(res.text, '');
     });
 
     test('движение «прямо»: равнозначный отбрасывается, при лучшей боковой — «прямо», при худшей — «молчим»', () {
@@ -239,7 +280,7 @@ void main() {
       expect(resBetterSide.isManeuver, isTrue);
       expect(resBetterSide.text, 'прямо');
 
-      // 3. Боковое ответвление L6 хуже L5 -> «молчим» (isManeuver=true, text='')
+      // 3. Боковое ответвление L6 хуже L5 при сохранении класса дороги -> отбрасывается (isManeuver=false, text='')
       final worseSideArms = <MapBranch>[
         wayIn,
         const MapBranch(
@@ -267,8 +308,32 @@ void main() {
         wayOutWayId: 2,
         branchArmIndices: const <int>[2],
       );
-      expect(resWorseSide.isManeuver, isTrue);
+      expect(resWorseSide.isManeuver, isFalse);
       expect(resWorseSide.text, '');
+    });
+
+    test('formatGroupCommand сливает однонаправленные маневры при топологическом вливании (canMergeWithPrev)', () {
+      // Y-образный съезд (Дубровка): вход 147°, выход 45° -> общий поворот -102° -> «налево 3»
+      final merged = RoadClassifier.formatGroupCommand(
+        const <String>['налево 2', 'налево 1'],
+        distanceM: 70,
+        maneuverDistancesM: const <double>[100.0, 127.0],
+        maneuverCanMergeWithPrev: const <bool>[false, true],
+        maneuverEntryHeadingsDeg: const <double?>[147.0, 87.0],
+        maneuverOutAzimuthsDeg: const <double?>[87.0, 45.0],
+      );
+      expect(merged, '70 налево 3');
+
+      // Съезд с моста (смена класса дороги, canMergeWithPrev = false) -> не сливаются
+      final bridge = RoadClassifier.formatGroupCommand(
+        const <String>['налево 2', 'налево 3'],
+        distanceM: 70,
+        maneuverDistancesM: const <double>[100.0, 114.0],
+        maneuverCanMergeWithPrev: const <bool>[false, false],
+        maneuverEntryHeadingsDeg: const <double?>[253.0, 195.0],
+        maneuverOutAzimuthsDeg: const <double?>[195.0, 105.0],
+      );
+      expect(bridge, '70 налево 2, затем налево 3');
     });
   });
 }

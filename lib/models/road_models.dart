@@ -81,12 +81,14 @@ class GeomTurn {
   final double sOnRouteM;
   final double angleDeg;
   final String text;
+  final String? debugMapContext;
 
   const GeomTurn({
     required this.index,
     required this.sOnRouteM,
     required this.angleDeg,
     required this.text,
+    this.debugMapContext,
   });
 }
 

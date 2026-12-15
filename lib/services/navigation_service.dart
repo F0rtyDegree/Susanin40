@@ -40,7 +40,8 @@ class NavigationService {
   String? _errorMessage;
   MatchResult? _matchResult;
   bool _buildDone = false;
-  final Set _announcedKeys = {};
+  final Set<AnchorKey> _announcedKeys = <AnchorKey>{};
+  final Set<AnchorKey> _everPassedKeys = <AnchorKey>{};
   ActiveGroup? _activeGroup;
   double? _lastSOnRouteM;
   double _lastGroupAnchorM = 0.0;
@@ -52,6 +53,7 @@ class NavigationService {
   DateTime? _lastOffRouteMsgTime;
   bool _offRouteRepeatDone = false;
   bool _otherBranchMsgDone = false;
+  double? _rejoinedAtSM;
   double _currentSOnRouteM = 0.0;
   double _distanceToRouteM = 0.0;
   int _passedPoints = 0;
@@ -119,6 +121,7 @@ class NavigationService {
     _matchResult = null;
     _buildDone = false;
     _announcedKeys.clear();
+    _everPassedKeys.clear();
     _activeGroup = null;
     _lastSOnRouteM = null;
     _lastGroupAnchorM = 0.0;
@@ -130,6 +133,7 @@ class NavigationService {
     _lastOffRouteMsgTime = null;
     _offRouteRepeatDone = false;
     _otherBranchMsgDone = false;
+    _rejoinedAtSM = null;
     _currentSOnRouteM = 0.0;
     _distanceToRouteM = 0.0;
     _passedPoints = 0;
@@ -366,6 +370,9 @@ class NavigationService {
       _lastOffRouteMsgTime = null;
       _offRouteRepeatDone = false;
       _otherBranchMsgDone = false;
+      _rejoinedAtSM = _currentSOnRouteM;
+      // Сбрасываем активную группу, чтобы пересчитать команду ближайшего узла с учётом реального подхода
+      _activeGroup = null;
       incomingEvents.add(
         NavEvent(
           type: NavEventType.offRouteReturn,
@@ -559,11 +566,14 @@ class NavigationService {
         ApproachStage.approach30,
       );
       _announcedKeys.addAll(currentGroup.members);
+      _everPassedKeys.addAll(currentGroup.members);
       // Помечаем пройденными все сопутствующие якоря (узловые/геометрические дубли) в 25 м
       for (final a in match.anchors) {
         if ((a.sOnRouteM - currentGroup.anchorSOnRouteM).abs() <=
             AppConfig.geomTurnDedupM) {
-          _announcedKeys.add((a.kind, a.index, a.passIndex));
+          final key = (a.kind, a.index, a.passIndex);
+          _announcedKeys.add(key);
+          _everPassedKeys.add(key);
         }
       }
       _lastGroupAnchorM = currentGroup.anchorSOnRouteM;
@@ -591,6 +601,20 @@ class NavigationService {
         );
         final List<AnchorKey> members = <AnchorKey>[anchorKey];
         final List<String> texts = <String>[_anchorText(match, nextAnchor)];
+        final List<double?> angles = <double?>[
+          _anchorAngleDeg(match, nextAnchor),
+        ];
+        final List<double> distances = <double>[nextAnchor.sOnRouteM];
+        final List<bool> canMergeFlags = <bool>[
+          _canMergeWithPrevious(match, nextAnchor),
+        ];
+        final List<double?> entryHeadings = <double?>[
+          _anchorEntryHeadingDeg(match, nextAnchor),
+        ];
+        final List<double?> outAzimuths = <double?>[
+          _anchorOutAzimuthDeg(match, nextAnchor),
+        ];
+
         for (final a in voicedAnchors) {
           if (members.length >= AppConfig.groupMax) break;
           final AnchorKey k = (a.kind, a.index, a.passIndex);
@@ -599,13 +623,26 @@ class NavigationService {
               a.sOnRouteM - nextAnchor.sOnRouteM <= _cfg.groupRadiusM) {
             members.add(k);
             texts.add(_anchorText(match, a));
+            angles.add(_anchorAngleDeg(match, a));
+            distances.add(a.sOnRouteM);
+            canMergeFlags.add(_canMergeWithPrevious(match, a));
+            entryHeadings.add(_anchorEntryHeadingDeg(match, a));
+            outAzimuths.add(_anchorOutAzimuthDeg(match, a));
           }
         }
         _activeGroup = ActiveGroup(
           anchorKey: anchorKey,
           anchorSOnRouteM: nextAnchor.sOnRouteM,
           members: members,
-          commandText: RoadClassifier.formatGroupCommand(texts),
+          commandText: RoadClassifier.formatGroupCommand(
+            texts,
+            maxMergeGapM: _cfg.groupRadiusM,
+            maneuverAnglesDeg: angles,
+            maneuverDistancesM: distances,
+            maneuverCanMergeWithPrev: canMergeFlags,
+            maneuverEntryHeadingsDeg: entryHeadings,
+            maneuverOutAzimuthsDeg: outAzimuths,
+          ),
           steps: members.length,
         );
       }
@@ -632,7 +669,7 @@ class NavigationService {
       incomingEvents.add(
         NavEvent(
           type: NavEventType.turnGroup,
-          text: 'через $distPrefix м ${group.commandText}',
+          text: '$distPrefix ${group.commandText}',
           atM: group.anchorSOnRouteM,
           stage: ApproachStage.approach70,
           steps: group.steps,
@@ -658,9 +695,89 @@ class NavigationService {
 
   String _anchorText(MatchResult match, NavAnchor anchor) {
     if (anchor.kind == 0) {
-      return match.junctions[anchor.index].passes[anchor.passIndex].text;
+      final junction = match.junctions[anchor.index];
+      final pass = junction.passes[anchor.passIndex];
+
+      // В первые 150 м после возврата на маршрут пересчитываем входной рукав по реальному курсу (§4.3)
+      final rejoinS = _rejoinedAtSM;
+      final course = _lastValidCourseDeg;
+      if (rejoinS != null &&
+          course != null &&
+          anchor.sOnRouteM >= rejoinS &&
+          anchor.sOnRouteM - rejoinS <= 150.0 &&
+          junction.arms.length >= 2) {
+        final double expectedEntryArmAzimuth = (course + 180.0) % 360.0;
+        int bestEntryArmIdx = pass.wayInArmIndex;
+        double bestDiff = double.infinity;
+
+        for (int i = 0; i < junction.arms.length; i++) {
+          if (i == pass.wayOutArmIndex) continue;
+          final diff =
+              normalizeAngle(junction.arms[i].azimuthDeg - expectedEntryArmAzimuth)
+                  .abs();
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestEntryArmIdx = i;
+          }
+        }
+
+        if (bestEntryArmIdx != pass.wayInArmIndex && bestDiff <= 45.0) {
+          final actualEntryHeading =
+              (junction.arms[bestEntryArmIdx].azimuthDeg + 180.0) % 360.0;
+          final actualOutAzimuth =
+              junction.arms[pass.wayOutArmIndex].azimuthDeg;
+          final relAngle = normalizeAngle(actualOutAzimuth - actualEntryHeading);
+          return RoadClassifier.formatClockDirection(relAngle);
+        }
+      }
+
+      return pass.text;
     }
     return match.geomTurns[anchor.index].text;
+  }
+
+  double? _anchorAngleDeg(MatchResult match, NavAnchor anchor) {
+    if (anchor.kind == 0) {
+      final junction = match.junctions[anchor.index];
+      final pass = junction.passes[anchor.passIndex];
+      final entryHeading =
+          (junction.arms[pass.wayInArmIndex].azimuthDeg + 180.0) % 360.0;
+      final outAzimuth = junction.arms[pass.wayOutArmIndex].azimuthDeg;
+      return normalizeAngle(outAzimuth - entryHeading);
+    }
+    return match.geomTurns[anchor.index].angleDeg;
+  }
+
+  double? _anchorEntryHeadingDeg(MatchResult match, NavAnchor anchor) {
+    if (anchor.kind == 0) {
+      final junction = match.junctions[anchor.index];
+      final pass = junction.passes[anchor.passIndex];
+      return (junction.arms[pass.wayInArmIndex].azimuthDeg + 180.0) % 360.0;
+    }
+    return null;
+  }
+
+  double? _anchorOutAzimuthDeg(MatchResult match, NavAnchor anchor) {
+    if (anchor.kind == 0) {
+      final junction = match.junctions[anchor.index];
+      final pass = junction.passes[anchor.passIndex];
+      return junction.arms[pass.wayOutArmIndex].azimuthDeg;
+    }
+    return null;
+  }
+
+  /// Топологическое вливание/съезд: на втором узле не меняется класс дороги (wayInLevel == wayOutLevel)
+  /// или входная ветка является развязкой (*_link). Съезд с моста (L6 -> L4) возвращает false.
+  bool _canMergeWithPrevious(MatchResult match, NavAnchor anchor) {
+    if (anchor.kind != 0) return false;
+    final junction = match.junctions[anchor.index];
+    final pass = junction.passes[anchor.passIndex];
+    final inArm = junction.arms[pass.wayInArmIndex];
+    final outArm = junction.arms[pass.wayOutArmIndex];
+    if (inArm.highway != null && inArm.highway!.endsWith('_link')) {
+      return true;
+    }
+    return pass.wayInLevel == outArm.level;
   }
 
   void _evaluateGpsEvents({
@@ -719,8 +836,9 @@ class NavigationService {
 
   void _recordBuildDiagnosticPois(MatchResult res) {
     final now = DateTime.now().toUtc();
-    // 1. Немые/отброшенные проходы узлов карты -> жёлтые флажки
+    // 1. Немые/отброшенные проходы развилок карты (deg >= 3) -> жёлтые флажки
     for (final j in res.junctions) {
+      if (j.degree < 3) continue;
       for (final p in j.passes) {
         if (!p.isManeuver || p.text.isEmpty) {
           final reason = !p.isManeuver
@@ -807,7 +925,7 @@ class NavigationService {
     for (final a in match.anchors) {
       if (!a.isVoiced) continue;
       final AnchorKey key = (a.kind, a.index, a.passIndex);
-      if (_announcedKeys.contains(key)) continue;
+      if (_everPassedKeys.contains(key)) continue;
       final LatLong coord = a.kind == 0
           ? match.junctions[a.index].latLong
           : _interpolateRouteAtS(a.sOnRouteM);
@@ -856,7 +974,7 @@ class NavigationService {
           0,
           (group.anchorSOnRouteM - _currentSOnRouteM).round(),
         );
-        nextText = 'через $distToAnchor м ${group.commandText}';
+        nextText = '$distToAnchor ${group.commandText}';
       } else if (_matchResult != null) {
         for (final a in _matchResult!.anchors) {
           final key = (a.kind, a.index, a.passIndex);
@@ -864,7 +982,7 @@ class NavigationService {
               a.sOnRouteM > _currentSOnRouteM &&
               !_announcedKeys.contains(key)) {
             final int dist = max(0, (a.sOnRouteM - _currentSOnRouteM).round());
-            nextText = 'через $dist м ${_anchorText(_matchResult!, a)}';
+            nextText = '$dist ${_anchorText(_matchResult!, a)}';
             break;
           }
         }

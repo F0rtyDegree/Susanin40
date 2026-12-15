@@ -80,7 +80,7 @@ void main() {
 
       final pass = junction.passes.first;
       expect(pass.isManeuver, isTrue);
-      expect(pass.text, 'направо');
+      expect(pass.text, 'направо 3');
       expect(pass.wayInWayId, 1);
       expect(pass.wayOutWayId, 2);
       expect(pass.branchArmIndices.length, 1);
@@ -153,10 +153,8 @@ void main() {
       ];
 
       final result = await engine.build(route: route);
-      // После кластеризации узел имеет 2 рукава (стык, degree=2) и не является маневром
-      expect(result.junctions.length, 1);
-      expect(result.junctions.first.degree, 2);
-      expect(result.junctions.first.passes.first.isManeuver, isFalse);
+      // После кластеризации узел имеет 2 рукава (стык, degree=2) и отбрасывается как не-развилка
+      expect(result.junctions, isEmpty);
     });
 
     test('фиксирует два отдельных прохода узла на петле (> 50 м между проходами)', () async {
@@ -231,7 +229,7 @@ void main() {
       final result = await engine.build(route: route);
       expect(result.junctions, isEmpty);
       expect(result.geomTurns.length, 1);
-      expect(result.geomTurns.first.text, 'направо');
+      expect(result.geomTurns.first.text, 'направо 3');
       expect(result.anchors.length, 1);
       expect(result.anchors.first.kind, 1);
       expect(result.anchors.first.isVoiced, isTrue);
@@ -308,7 +306,7 @@ void main() {
 
       final result = await engine.build(route: route);
       expect(result.geomTurns.length, 1);
-      expect(result.geomTurns.first.text, 'направо');
+      expect(result.geomTurns.first.text, 'направо 3');
     });
 
     test('на коротком маршруте (< 40 м) edge_skip не применяется', () async {
@@ -322,7 +320,7 @@ void main() {
 
       final result = await engine.build(route: route);
       expect(result.geomTurns.length, 1);
-      expect(result.geomTurns.first.text, 'направо');
+      expect(result.geomTurns.first.text, 'направо 3');
     });
 
     test('отключается при geomTurnsEnabled: false', () async {
@@ -338,7 +336,7 @@ void main() {
       expect(result.anchors, isEmpty);
     });
 
-    test('распознаёт тупиковый разворот на 180° как команду «разворот»', () async {
+    test('распознаёт тупиковый разворот на 180° как команду «назад»', () async {
       final engine = const RouteMatcherEngine(InMemoryRoadNetworkRepository(<RawWayFragment>[]));
       // Движение на север ~111 м до точки разворота и обратно на юг ~111 м
       final route = <LatLong>[
@@ -349,7 +347,7 @@ void main() {
 
       final result = await engine.build(route: route);
       expect(result.geomTurns.length, 1);
-      expect(result.geomTurns.first.text, 'разворот');
+      expect(result.geomTurns.first.text, 'назад');
       expect(result.anchors.single.isVoiced, isTrue);
     });
   });

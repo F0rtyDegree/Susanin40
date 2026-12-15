@@ -132,22 +132,12 @@ class RouteMatcherEngine {
       );
       if (suppressedByJunction) continue;
 
-      final double absA = bend.angleDeg.abs();
-      final String text;
-      if (absA >= AppConfig.uTurnMinDeg) {
-        text = 'разворот';
-      } else {
-        final String sharp = absA > AppConfig.sharpTurnDeg ? 'резко ' : '';
-        final String dir = bend.angleDeg < 0 ? 'налево' : 'направо';
-        text = '$sharp$dir';
-      }
-
       result.add(
         GeomTurn(
           index: result.length,
           sOnRouteM: bend.s,
           angleDeg: bend.angleDeg,
-          text: text,
+          text: RoadClassifier.formatClockDirection(bend.angleDeg),
         ),
       );
     }
@@ -407,10 +397,20 @@ class RouteMatcherEngine {
     for (final way in ways) {
       for (int vIdx = 0; vIdx < way.micros.length; vIdx++) {
         final key = way.micros[vIdx];
+        // В Mapsforge уровень земли закодирован как layer = 5 (0..10).
+        // Концевые точки моста/тоннеля (layer != 5) физически примыкают к сети уровня земли (layer = 5),
+        // а промежуточные точки остаются на своём layer, чтобы эстакада не пересекала дорогу под ней.
+        final bool isBridgeEndpoint =
+            way.layer != 5 && (vIdx == 0 || vIdx == way.micros.length - 1);
+        final int effectiveLayer = isBridgeEndpoint ? 5 : way.layer;
         index
             .putIfAbsent(key, () => [])
             .add(
-              _NodeOccurrence(way: way, vertexIndex: vIdx, layer: way.layer),
+              _NodeOccurrence(
+                way: way,
+                vertexIndex: vIdx,
+                layer: effectiveLayer,
+              ),
             );
       }
     }
@@ -473,10 +473,10 @@ class RouteMatcherEngine {
           }
         }
 
-        if (halfSegments.length < 2) continue;
+        if (halfSegments.length < 3) continue;
 
         final clusters = _clusterHalfSegments(halfSegments, warnings);
-        if (clusters.length < 2) continue;
+        if (clusters.length < 3) continue;
 
         final incidentWays = <int, _LogicalWay>{};
         for (final occ in occs) {
